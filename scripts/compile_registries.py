@@ -1,183 +1,190 @@
 #!/usr/bin/env python3
 """
-Compile Vendor Registries for ThreatScan.
-Generates two datasets:
-1. signatures/threat_signatures_light.json (~180 KB)
-2. signatures/registry_full.json (~1.4 MB compact)
+Compile the vendor registries used by ThreatScan.
+
+Outputs (compact JSON, UTF-8, non-ASCII written as-is, never \\u escapes):
+
+  signatures/threat_signatures_light.json
+      Curated threat hints. Every vendor name ("v") is taken from the IEEE
+      or Bluetooth SIG registry at build time; the curated tables below only
+      supply the device role ("t") and the risk level ("r").
+
+  signatures/registry_full.json
+      ouis_m     IEEE MA-M (28-bit) blocks, 7 hex digits -> organisation
+      ouis_s     IEEE MA-S (36-bit) blocks, 9 hex digits -> organisation
+      ouis       IEEE MA-L (24-bit) blocks, 6 hex digits -> organisation
+      companies  Bluetooth SIG company identifiers, 4 hex digits -> name
+
+      Key order matters: the ThreatScan parser (FullRegistryManager) reads
+      "ouis" up to the text '},"companies":' and "companies" up to the last
+      '}' in the file, so "ouis" must be immediately followed by "companies"
+      and "companies" must be the last key. New keys go before "ouis".
+
+The script exits non-zero and writes nothing if any source cannot be
+downloaded, returns fewer rows than expected, or the generated files fail
+validation (including a re-parse with a port of the app's own parsers).
+
+Usage:
+  python scripts/compile_registries.py          download, build, validate, write
+  python scripts/compile_registries.py --check  validate the files already in signatures/
 """
 
-import os
-import sys
-import json
-import urllib.request
 import csv
+import html
 import io
+import json
+import os
 import re
-from datetime import datetime
+import sys
+import time
+import urllib.request
+from datetime import datetime, timezone
 
-OUTPUT_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "signatures")
-os.makedirs(OUTPUT_DIR, exist_ok=True)
-
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+OUTPUT_DIR = os.path.join(ROOT, "signatures")
 LIGHT_OUTPUT = os.path.join(OUTPUT_DIR, "threat_signatures_light.json")
 FULL_OUTPUT = os.path.join(OUTPUT_DIR, "registry_full.json")
 
-IEEE_CSV_URL = "https://standards-oui.ieee.org/oui/oui.csv"
+IEEE_MAL_URL = "https://standards-oui.ieee.org/oui/oui.csv"
+IEEE_MAM_URL = "https://standards-oui.ieee.org/oui28/mam.csv"
+IEEE_MAS_URL = "https://standards-oui.ieee.org/oui36/oui36.csv"
 BT_YAML_URL = "https://bitbucket.org/bluetooth-SIG/public/raw/main/assigned_numbers/company_identifiers/company_identifiers.yaml"
 
-# Curated core signatures for light database
-CURATED_LIGHT_OUIS = {
-    # CCTV & Surveillance Hardware
-    "4419B6": {"v": "Hangzhou Hikvision Digital Technology", "t": "CCTV Surveillance Camera", "r": 2},
-    "E0508B": {"v": "Hangzhou Hikvision Digital Technology", "t": "CCTV Surveillance Camera", "r": 2},
-    "105BAD": {"v": "Hangzhou Hikvision Digital Technology", "t": "CCTV Surveillance Camera", "r": 2},
-    "54C415": {"v": "Hangzhou Hikvision Digital Technology", "t": "CCTV Surveillance Camera", "r": 2},
-    "BC5451": {"v": "Hangzhou Hikvision Digital Technology", "t": "CCTV Surveillance Camera", "r": 2},
-    "A41437": {"v": "Hangzhou Hikvision Digital Technology", "t": "CCTV Surveillance Camera", "r": 2},
-    "2857BE": {"v": "Hangzhou Hikvision Digital Technology", "t": "CCTV Surveillance Camera", "r": 2},
-    "9002A9": {"v": "Zhejiang Dahua Technology", "t": "CCTV Surveillance Camera", "r": 2},
-    "3CEF8C": {"v": "Zhejiang Dahua Technology", "t": "CCTV Surveillance Camera", "r": 2},
-    "B00247": {"v": "Zhejiang Dahua Technology", "t": "CCTV Surveillance Camera", "r": 2},
-    "48EA63": {"v": "Zhejiang Dahua Technology", "t": "CCTV Surveillance Camera", "r": 2},
-    "001212": {"v": "Hangzhou Xiongmai Technology", "t": "Covert IP Camera / XM Module", "r": 2},
-    "EC71DB": {"v": "Reolink Innovation Inc.", "t": "IP Camera System", "r": 2},
-    "00626E": {"v": "Shenzhen Reolink Technology", "t": "IP Camera System", "r": 2},
-    "000C43": {"v": "VStarcam / Ralink Technology", "t": "IP Surveillance Camera", "r": 2},
-    "00408C": {"v": "Axis Communications AB", "t": "Network Camera / Surveillance", "r": 2},
-    "ACCC8E": {"v": "Axis Communications AB", "t": "Network Camera / Surveillance", "r": 2},
-    "B8A44F": {"v": "Axis Communications AB", "t": "Network Camera / Surveillance", "r": 2},
-    "E4AAEC": {"v": "Wyze Labs Inc.", "t": "Smart Security Camera", "r": 2},
-    "2CAA8E": {"v": "Wyze Labs Inc.", "t": "Smart Security Camera", "r": 2},
-    "A4DA22": {"v": "Anker Innovations (Eufy Security)", "t": "Security Camera / IoT", "r": 2},
-    "F4B85E": {"v": "Ring LLC (Amazon Ring)", "t": "Video Doorbell / Camera", "r": 2},
-    "641666": {"v": "Amcrest Technologies", "t": "IP Camera / Security", "r": 2},
-    "C0395A": {"v": "Foscam Intelligent Technology", "t": "IP Camera", "r": 2},
-    "1C521D": {"v": "Zhejiang Uniview Technologies", "t": "Surveillance Camera System", "r": 2},
+# IEEE rejects some non-browser User-Agents, so send an ordinary one.
+USER_AGENT = "Mozilla/5.0 (compatible; threat-signatures-compiler/4.0; +https://github.com/DimaKarma/threat-signatures)"
 
-    # Tuya Smart & IoT Modules (Potential Bugs / Hidden Cams)
-    "FC3CD7": {"v": "Tuya Smart Inc.", "t": "Tuya Smart IoT (Module / Spy Cam / Plug)", "r": 1},
-    "508A06": {"v": "Tuya Smart Inc.", "t": "Tuya Smart IoT Module", "r": 1},
-    "D81E5E": {"v": "Tuya Smart Inc.", "t": "Tuya Smart IoT Module", "r": 1},
-    "1C90FF": {"v": "Tuya Smart Inc.", "t": "Tuya Smart IoT Module", "r": 1},
-    "68572D": {"v": "Tuya Smart Inc.", "t": "Tuya Smart IoT Module", "r": 1},
-    "7CF666": {"v": "Tuya Smart Inc.", "t": "Tuya Smart IoT Module", "r": 1},
-    "840D8E": {"v": "Tuya Smart Inc.", "t": "Tuya Smart IoT Module", "r": 1},
-    "A09208": {"v": "Tuya Smart Inc.", "t": "Tuya Smart IoT Module", "r": 1},
-    "B4E62D": {"v": "Tuya Smart Inc.", "t": "Tuya Smart IoT Module", "r": 1},
-    "C44EAC": {"v": "Tuya Smart Inc.", "t": "Tuya Smart IoT Module", "r": 1},
-    "30B0E3": {"v": "Tuya Smart Inc.", "t": "Tuya Smart IoT Module", "r": 1},
-    "0C9F3A": {"v": "Tuya Smart Inc.", "t": "Tuya Smart IoT Module", "r": 1},
+# A source that returns fewer rows than this is treated as a failed download.
+MIN_MAL = 35000
+MIN_MAM = 5000
+MIN_MAS = 5000
+MIN_SIG = 3000
+MIN_LIGHT_OUIS = 40
+MIN_LIGHT_COMPANIES = 15
 
-    # Espressif Systems (ESP32/ESP8266 IoT & DIY Pinhole Cams)
-    "3C71BF": {"v": "Espressif Systems", "t": "ESP32/ESP8266 IoT (Possible DIY Bug/Cam)", "r": 1},
-    "A4CF12": {"v": "Espressif Systems", "t": "ESP32/ESP8266 IoT (AZW Beelink / Smart)", "r": 1},
-    "246F28": {"v": "Espressif Systems", "t": "ESP32/ESP8266 IoT Chipset", "r": 1},
-    "70039F": {"v": "Espressif Systems", "t": "ESP32/ESP8266 IoT Chipset", "r": 1},
-    "D8F15B": {"v": "Espressif Systems", "t": "ESP32/ESP8266 IoT Chipset", "r": 1},
-    "30AEA4": {"v": "Espressif Systems", "t": "ESP32/ESP8266 IoT Chipset", "r": 1},
-    "240AC4": {"v": "Espressif Systems", "t": "ESP32/ESP8266 IoT Chipset", "r": 1},
-    "84CCA8": {"v": "Espressif Systems", "t": "ESP32/ESP8266 IoT Chipset", "r": 1},
-    "84F3EB": {"v": "Espressif Systems", "t": "ESP32/ESP8266 IoT Chipset", "r": 1},
-    "A47B9D": {"v": "Espressif Systems", "t": "ESP32/ESP8266 IoT Chipset", "r": 1},
-    "CC50E3": {"v": "Espressif Systems", "t": "ESP32/ESP8266 IoT Chipset", "r": 1},
+SEPARATORS = (",", ":")
+# ---------------------------------------------------------------------------
+# Curated threat hints.
+#
+# "expect" is a case-insensitive substring that must appear in the IEEE / SIG
+# registered name. If the prefix is not assigned, or the registered name does
+# not contain it (for example after a reassignment), the entry is dropped with
+# a warning. The published vendor name always comes from the registry.
+#
+# Only IEEE MA-L prefixes belong here. Randomised Bluetooth / Wi-Fi addresses
+# (locally administered or multicast bit set, BLE random addresses) are not
+# vendor prefixes and must not be listed.
+# ---------------------------------------------------------------------------
+CURATED_OUIS = {
+    # CCTV and surveillance hardware
+    "4419B6": {"expect": "Hikvision", "t": "CCTV Surveillance Camera", "r": 2},
+    "54C415": {"expect": "Hikvision", "t": "CCTV Surveillance Camera", "r": 2},
+    "A41437": {"expect": "Hikvision", "t": "CCTV Surveillance Camera", "r": 2},
+    "2857BE": {"expect": "Hikvision", "t": "CCTV Surveillance Camera", "r": 2},
+    "E0508B": {"expect": "Dahua", "t": "CCTV Surveillance Camera", "r": 2},
+    "9002A9": {"expect": "Dahua", "t": "CCTV Surveillance Camera", "r": 2},
+    "3CEF8C": {"expect": "Dahua", "t": "CCTV Surveillance Camera", "r": 2},
+    "C0395A": {"expect": "Dahua", "t": "CCTV Surveillance Camera", "r": 2},
+    "48EA63": {"expect": "Uniview", "t": "Surveillance Camera System", "r": 2},
+    "EC71DB": {"expect": "Reolink", "t": "IP Camera System", "r": 2},
+    "00408C": {"expect": "Axis Communications", "t": "Network Camera / Surveillance", "r": 2},
+    "ACCC8E": {"expect": "Axis Communications", "t": "Network Camera / Surveillance", "r": 2},
+    "B8A44F": {"expect": "Axis Communications", "t": "Network Camera / Surveillance", "r": 2},
+    "E4AAEC": {"expect": "Hualai", "t": "Smart Security Camera (Wyze ODM)", "r": 2},
+    "2CAA8E": {"expect": "Wyze", "t": "Smart Security Camera", "r": 2},
+    "641666": {"expect": "Nest Labs", "t": "Google Nest Camera / Doorbell / Thermostat", "r": 1},
 
-    # Smart Locks & Access Control
-    "DC8E95": {"v": "Allegion (Schlage Commercial Lock)", "t": "Electronic Smart Door Lock", "r": 0},
-    "70AC08": {"v": "Silicon Laboratories (Smart Locks / IoT)", "t": "Smart Door Lock Chipset", "r": 0},
+    # Tuya smart IoT modules
+    "FC3CD7": {"expect": "Tuya", "t": "Tuya Smart IoT (Module / Spy Cam / Plug)", "r": 1},
+    "508A06": {"expect": "Tuya", "t": "Tuya Smart IoT Module", "r": 1},
+    "1C90FF": {"expect": "Tuya", "t": "Tuya Smart IoT Module", "r": 1},
+    "68572D": {"expect": "Tuya", "t": "Tuya Smart IoT Module", "r": 1},
+    "7CF666": {"expect": "Tuya", "t": "Tuya Smart IoT Module", "r": 1},
+    "A09208": {"expect": "Tuya", "t": "Tuya Smart IoT Module", "r": 1},
 
-    # Hotel Infrastructure, Routers & Mesh Nodes
-    "C8B82F": {"v": "Amazon Eero Mesh Router", "t": "Wi-Fi Router Gateway", "r": 0},
-    "B4B9E6": {"v": "Amazon Eero Mesh Node", "t": "Wi-Fi Mesh Repeater", "r": 0},
-    "00155D": {"v": "Microsoft Corporation (WSL / Hyper-V)", "t": "Host Virtual Network Adapter", "r": 0},
+    # Espressif ESP32 / ESP8266 (DIY cameras and bugs, also many appliances)
+    "3C71BF": {"expect": "Espressif", "t": "ESP32/ESP8266 IoT (Possible DIY Bug/Cam)", "r": 1},
+    "A4CF12": {"expect": "Espressif", "t": "ESP32/ESP8266 IoT Chipset", "r": 1},
+    "246F28": {"expect": "Espressif", "t": "ESP32/ESP8266 IoT Chipset", "r": 1},
+    "70039F": {"expect": "Espressif", "t": "ESP32/ESP8266 IoT Chipset", "r": 1},
+    "D8F15B": {"expect": "Espressif", "t": "ESP32/ESP8266 IoT Chipset", "r": 1},
+    "30AEA4": {"expect": "Espressif", "t": "ESP32/ESP8266 IoT Chipset", "r": 1},
+    "240AC4": {"expect": "Espressif", "t": "ESP32/ESP8266 IoT Chipset", "r": 1},
+    "84CCA8": {"expect": "Espressif", "t": "ESP32/ESP8266 IoT Chipset", "r": 1},
+    "84F3EB": {"expect": "Espressif", "t": "ESP32/ESP8266 IoT Chipset", "r": 1},
+    "A47B9D": {"expect": "Espressif", "t": "ESP32/ESP8266 IoT Chipset", "r": 1},
+    "CC50E3": {"expect": "Espressif", "t": "ESP32/ESP8266 IoT Chipset", "r": 1},
+    "840D8E": {"expect": "Espressif", "t": "ESP32/ESP8266 IoT Chipset", "r": 1},
+    "B4E62D": {"expect": "Espressif", "t": "ESP32/ESP8266 IoT Chipset", "r": 1},
+    "30C922": {"expect": "Espressif", "t": "ESP32/ESP8266 IoT Chipset (e.g. Nespresso Vertuo)", "r": 1},
+    "78EE4C": {"expect": "Espressif", "t": "ESP32/ESP8266 IoT Chipset (e.g. Levoit humidifier)", "r": 1},
+    "C05D89": {"expect": "Espressif", "t": "ESP32/ESP8266 IoT Chipset (e.g. TCL appliance)", "r": 1},
 
-    # Consumer Tech, Audio, Appliances & Medical
-    "76405D": {"v": "Amazon Technologies, Inc.", "t": "Amazon Echo / Alexa (Active Mic)", "r": 1},
-    "44650D": {"v": "Amazon Technologies, Inc.", "t": "Amazon Smart Hardware", "r": 0},
-    "6837E9": {"v": "Amazon Technologies, Inc.", "t": "Amazon Smart Hardware", "r": 0},
-    "5854B6": {"v": "Bose Corporation", "t": "Bose Bluetooth Audio / Speaker", "r": 0},
-    "50EC50": {"v": "Bose Corporation", "t": "Bose Bluetooth Audio / Speaker", "r": 0},
-    "30C922": {"v": "Nespresso (Nestle Nespresso S.A.)", "t": "Nespresso Vertuo Smart Coffee Machine", "r": 0},
-    "A46DD4": {"v": "ResMed Corp", "t": "ResMed CPAP / Sleep Apnea Medical Device", "r": 0},
-    "78EE4C": {"v": "Levoit (VeSync Corp)", "t": "Levoit Smart Ultrasonic Humidifier", "r": 0},
-    "D41368": {"v": "Govee (Shenzhen Intellirocks)", "t": "Govee Smart Sensor / Light", "r": 0},
-    "EB6A45": {"v": "Govee (Shenzhen Intellirocks)", "t": "Govee Smart Sensor / Light", "r": 0},
-    "C05D89": {"v": "TCL King Electrical Appliances", "t": "TCL Smart TV / Screen", "r": 0},
-    "1C1338": {"v": "Zebra / Rongta", "t": "Portable Bluetooth Printer", "r": 0},
-    "98B8BC": {"v": "Samsung Electronics", "t": "Samsung Consumer Device", "r": 0},
-    "30CDA7": {"v": "Samsung Electronics", "t": "Samsung Network Printer / Device", "r": 0},
-    "84C0EF": {"v": "Samsung Electronics", "t": "Samsung SmartTag / Galaxy", "r": 0},
-    "70AED5": {"v": "Apple Inc.", "t": "Apple iPhone / Mac / Audio", "r": 0},
-    "840F4C": {"v": "Apple Inc.", "t": "Apple iPhone / Mac / Audio", "r": 0},
-    "F01898": {"v": "Apple Inc.", "t": "Apple iPhone / Mac / Audio", "r": 0},
-    "ACBC32": {"v": "Apple Inc.", "t": "Apple iPhone / Mac / Audio", "r": 0},
-    "BCD074": {"v": "Apple Inc.", "t": "Apple iPhone / Mac / Audio", "r": 0},
-    "4FB99A": {"v": "Apple Inc.", "t": "Apple Device", "r": 0},
-    "6F01D5": {"v": "Apple Inc.", "t": "Apple Device", "r": 0},
-    "77D8A2": {"v": "Apple Inc.", "t": "Apple Device", "r": 0},
-    "6DAF7F": {"v": "Apple Inc.", "t": "Apple Device", "r": 0},
-    "545603": {"v": "Apple Inc.", "t": "Apple Device", "r": 0},
-    "5D3FAE": {"v": "Apple Inc.", "t": "Apple Device", "r": 0},
-    "7CEEC7": {"v": "Apple Inc.", "t": "Apple Device", "r": 0},
-    "71B440": {"v": "Apple Inc.", "t": "Apple Device", "r": 0},
-    "502E11": {"v": "Apple Inc.", "t": "Apple Device", "r": 0},
-    "D52202": {"v": "Apple Inc.", "t": "Apple Device", "r": 0},
-    "F12354": {"v": "Apple Inc.", "t": "Apple Device", "r": 0},
-    "F20216": {"v": "Apple Inc.", "t": "Apple Device", "r": 0},
-    "E2D14B": {"v": "Apple Inc.", "t": "Apple Device", "r": 0},
-    "C0D7A3": {"v": "Apple Inc.", "t": "Apple Device", "r": 0},
-    "F9BAFD": {"v": "Apple Inc.", "t": "Apple Device", "r": 0},
-    "CC2BA5": {"v": "Apple Inc.", "t": "Apple Device", "r": 0},
-    "D47830": {"v": "Apple Inc.", "t": "Apple Device", "r": 0},
-    "F5A50B": {"v": "Apple Inc.", "t": "Apple Device", "r": 0},
-    "C0F8B4": {"v": "Apple Inc.", "t": "Apple Device", "r": 0},
-    "DD31B6": {"v": "Apple Inc.", "t": "Apple Device", "r": 0},
-    "D69EE9": {"v": "Apple Inc.", "t": "Apple Device", "r": 0},
-    "3D362C": {"v": "Apple Inc.", "t": "Apple Device", "r": 0},
-    "587E61": {"v": "Apple Inc.", "t": "Apple Device", "r": 0},
-    "F9956B": {"v": "Apple Inc.", "t": "Apple Device", "r": 0},
-    "C0B883": {"v": "Intel Corporate", "t": "Intel Network Adapter", "r": 0},
-    "F4B301": {"v": "Intel Corporate", "t": "Intel Network Adapter", "r": 0},
-    "3C6A9D": {"v": "Intel Corporate", "t": "Intel Network Adapter", "r": 0},
-    "A4C138": {"v": "Telink Semiconductor", "t": "Smart Sensor / IoT Chipset", "r": 0},
-    "D838FC": {"v": "Google Nest", "t": "Smart Home Hub / Speaker", "r": 1},
-    "F40343": {"v": "Google LLC", "t": "Google Consumer Device", "r": 0},
-    "48B02D": {"v": "Google LLC", "t": "Google Consumer Device", "r": 0},
-    "001788": {"v": "Philips Lighting (Hue)", "t": "Smart Lighting Gateway", "r": 0},
-    "DCA632": {"v": "Raspberry Pi Trading", "t": "Single Board Computer", "r": 1},
-    "B827EB": {"v": "Raspberry Pi Foundation", "t": "Single Board Computer", "r": 1}
+    # Silicon Labs radio modules (smart locks, sensors, medical devices)
+    "70AC08": {"expect": "Silicon Laboratories", "t": "IoT Radio Module (Smart Lock / Sensor)", "r": 0},
+    "DC8E95": {"expect": "Silicon Laboratories", "t": "IoT Radio Module (Smart Lock / Sensor)", "r": 0},
+    "A46DD4": {"expect": "Silicon Laboratories", "t": "IoT Radio Module (e.g. ResMed CPAP)", "r": 0},
+
+    # Routers, mesh nodes, virtual adapters
+    "C8B82F": {"expect": "eero", "t": "Wi-Fi Router Gateway", "r": 0},
+    "B4B9E6": {"expect": "eero", "t": "Wi-Fi Mesh Repeater", "r": 0},
+    "00155D": {"expect": "Microsoft", "t": "Host Virtual Network Adapter (Hyper-V / WSL)", "r": 0},
+
+    # Consumer devices
+    "44650D": {"expect": "Amazon", "t": "Amazon Smart Hardware", "r": 0},
+    "6837E9": {"expect": "Amazon", "t": "Amazon Smart Hardware", "r": 0},
+    "D41368": {"expect": "Intellirocks", "t": "Govee Smart Sensor / Light", "r": 0},
+    "98B8BC": {"expect": "Samsung", "t": "Samsung Consumer Device", "r": 0},
+    "30CDA7": {"expect": "Samsung", "t": "Samsung Network Printer / Device", "r": 0},
+    "84C0EF": {"expect": "Samsung", "t": "Samsung SmartTag / Galaxy", "r": 0},
+    "70AED5": {"expect": "Apple", "t": "Apple iPhone / Mac / Audio", "r": 0},
+    "840F4C": {"expect": "Apple", "t": "Apple iPhone / Mac / Audio", "r": 0},
+    "F01898": {"expect": "Apple", "t": "Apple iPhone / Mac / Audio", "r": 0},
+    "ACBC32": {"expect": "Apple", "t": "Apple iPhone / Mac / Audio", "r": 0},
+    "BCD074": {"expect": "Apple", "t": "Apple iPhone / Mac / Audio", "r": 0},
+    "C0B883": {"expect": "Intel", "t": "Intel Network Adapter", "r": 0},
+    "F4B301": {"expect": "Intel", "t": "Intel Network Adapter", "r": 0},
+    "A4C138": {"expect": "Telink", "t": "Smart Sensor / IoT Chipset", "r": 0},
+    "001788": {"expect": "Philips Lighting", "t": "Smart Lighting Gateway (Hue)", "r": 0},
+    "DCA632": {"expect": "Raspberry Pi", "t": "Single Board Computer", "r": 1},
+    "B827EB": {"expect": "Raspberry Pi", "t": "Single Board Computer", "r": 1},
+}
+# Bluetooth SIG company identifiers (manufacturer data), 4 hex digits.
+CURATED_COMPANIES = {
+    "0006": {"expect": "Microsoft", "t": "Windows Device", "r": 0},
+    "004C": {"expect": "Apple", "t": "Apple Ecosystem (AirTag / Device)", "r": 0},
+    "0057": {"expect": "Harman", "t": "Bluetooth Audio Endpoint (JBL / AKG)", "r": 0},
+    "0059": {"expect": "Nordic Semiconductor", "t": "IoT Beacon / Sensor", "r": 0},
+    "0075": {"expect": "Samsung", "t": "Samsung SmartTag / Galaxy", "r": 0},
+    "009E": {"expect": "Bose", "t": "Bose Bluetooth Audio", "r": 0},
+    "00E0": {"expect": "Google", "t": "Google Device", "r": 0},
+    "018E": {"expect": "Google", "t": "Google Device", "r": 0},
+    "012E": {"expect": "ASSA ABLOY", "t": "VingCard Commercial Hotel Lock", "r": 0},
+    "013B": {"expect": "Allegion", "t": "Schlage Commercial Door Lock", "r": 0},
+    "0157": {"expect": "Huami", "t": "Amazfit / Mi Band Wearable", "r": 0},
+    "0171": {"expect": "Amazon", "t": "Amazon Smart Hardware", "r": 0},
+    "0199": {"expect": "SALTO", "t": "Salto Electronic Hotel Lock", "r": 0},
+    "01B5": {"expect": "Nest Labs", "t": "Google Nest Smart Device", "r": 1},
+    "0211": {"expect": "Telink", "t": "Smart Sensor Chipset", "r": 0},
+    "0225": {"expect": "Nespresso", "t": "Nespresso Vertuo Smart Coffee Machine", "r": 0},
+    "027D": {"expect": "HUAWEI", "t": "Huawei Smart Device", "r": 0},
+    "038D": {"expect": "Resmed", "t": "ResMed CPAP Medical Device", "r": 0},
+    "038F": {"expect": "Xiaomi", "t": "Xiaomi Smart Device", "r": 0},
+    "05A7": {"expect": "Sonos", "t": "Smart Audio Speaker", "r": 0},
+    "067C": {"expect": "Tile", "t": "Tile Tracking Beacon", "r": 2},
+    "07D0": {"expect": "Tuya", "t": "Tuya Smart IoT (Module / Spy Cam / Plug)", "r": 1},
+    "0870": {"expect": "Wyze Labs", "t": "Wyze Smart Camera / Sensor", "r": 1},
+    "0C19": {"expect": "Arlo", "t": "Arlo Security Camera", "r": 2},
+    "0C64": {"expect": "dormakaba", "t": "Saflok Commercial Hotel Lock", "r": 0},
+    "0CC2": {"expect": "Anker", "t": "Anker Device (Eufy Security Camera / Soundcore)", "r": 1},
 }
 
-CURATED_LIGHT_COMPANIES = {
-    "0006": {"v": "Microsoft Corporation", "t": "Windows Device", "r": 0},
-    "004C": {"v": "Apple Inc.", "t": "Apple Ecosystem (AirTag / Device)", "r": 0},
-    "0057": {"v": "Harman International (JBL/AKG)", "t": "Bluetooth Audio Endpoint", "r": 0},
-    "0059": {"v": "Nordic Semiconductor ASA", "t": "IoT Beacon / Sensor", "r": 0},
-    "0075": {"v": "Samsung Electronics Co. Ltd.", "t": "Samsung SmartTag / Galaxy", "r": 0},
-    "009E": {"v": "Bose Corporation", "t": "Bose Bluetooth Audio", "r": 0},
-    "00E0": {"v": "Google LLC", "t": "Google Device", "r": 0},
-    "00EB": {"v": "ASSA ABLOY Hospitality", "t": "VingCard Commercial Hotel Lock", "r": 0},
-    "0104": {"v": "Sonos, Inc.", "t": "Smart Audio Speaker", "r": 0},
-    "013B": {"v": "Allegion", "t": "Schlage Commercial Door Lock", "r": 0},
-    "0141": {"v": "Anker Innovations", "t": "Soundcore / Anker Peripheral", "r": 0},
-    "0157": {"v": "Xiaomi Inc.", "t": "Xiaomi Smart Device", "r": 0},
-    "0171": {"v": "Amazon.com Services LLC", "t": "Amazon Smart Hardware", "r": 0},
-    "0180": {"v": "Dormakaba Group", "t": "Saflok Commercial Hotel Lock", "r": 0},
-    "019A": {"v": "Huawei Technologies", "t": "Huawei Smart Device", "r": 0},
-    "01D3": {"v": "Salto Systems", "t": "Salto Electronic Hotel Lock", "r": 0},
-    "0211": {"v": "Telink Semiconductor", "t": "Smart Sensor Chipset", "r": 0},
-    "0225": {"v": "Nest Labs Inc.", "t": "Google Nest Smart Device", "r": 1},
-    "02AC": {"v": "Amazon Technologies, Inc.", "t": "Amazon Echo (Active Mic)", "r": 1},
-    "0312": {"v": "Tile, Inc.", "t": "Tile Tracking Beacon", "r": 2},
-    "04CE": {"v": "Roborock Technology", "t": "Robot Vacuum Cleaner", "r": 0},
-    "0665": {"v": "Wyze Labs, Inc.", "t": "Wyze Smart Camera / Sensor", "r": 1},
-    "07D0": {"v": "Tuya Smart Inc.", "t": "Tuya Smart IoT (Module / Spy Cam / Plug)", "r": 1},
-    "0822": {"v": "Govee (Shenzhen Intellirocks)", "t": "Govee Smart Sensor / Light", "r": 0},
-    "08A9": {"v": "Arlo Technologies, Inc.", "t": "Arlo Security Camera", "r": 2},
-    "0982": {"v": "ResMed Corp", "t": "ResMed CPAP Medical Device", "r": 0},
-    "0A2B": {"v": "Eufy Security (Anker)", "t": "Eufy Security Camera", "r": 2},
-    "8843": {"v": "Govee (Shenzhen Intellirocks)", "t": "Govee Smart Sensor / Light", "r": 0},
-    "FEED": {"v": "Tile Inc.", "t": "Tile Tracking Beacon", "r": 2}
+# Bluetooth SIG member 16-bit service UUIDs (advertised service data, not
+# company identifiers). Source: assigned_numbers/uuids/member_uuids.yaml.
+CURATED_SERVICE_UUIDS = {
+    "FEED": {"v": "Tile, Inc.", "t": "Tile Tracking Beacon", "r": 2},
+    "FEEC": {"v": "Tile, Inc.", "t": "Tile Tracking Beacon", "r": 2},
+    "FD84": {"v": "Tile, Inc.", "t": "Tile Tracking Beacon", "r": 2},
 }
-
 CURATED_NAME_RULES = [
     {"pattern": "Echo", "v": "Amazon Technologies, Inc.", "t": "Smart Speaker / Active Mic", "r": 1},
     {"pattern": "Alexa", "v": "Amazon Technologies, Inc.", "t": "Smart Speaker / Active Mic", "r": 1},
@@ -206,71 +213,340 @@ CURATED_NAME_RULES = [
     {"pattern": "TY", "v": "Tuya Smart Inc.", "t": "Tuya Smart IoT Module (Tineco / Appliance / Bug)", "r": 1}
 ]
 
-def fetch_ieee_ouis():
-    """Fetches full IEEE OUI CSV from official registry or falls back gracefully."""
-    ouis = {}
-    print(f"Fetching official IEEE OUI registry from {IEEE_CSV_URL}...")
+# Spot checks run on every build: prefix -> substring of the expected name.
+SPOT_OUIS = {
+    "F0D1A9": "Apple",
+    "4419B6": "Hikvision",
+    "3CEF8C": "Dahua",
+    "E0508B": "Dahua",
+    "240AC4": "Espressif",
+    "B827EB": "Raspberry Pi",
+}
+SPOT_COMPANIES = {"004C": "Apple", "067C": "Tile", "0075": "Samsung"}
+
+HEX = re.compile(r"[0-9A-F]+")
+
+
+class BuildError(Exception):
+    pass
+
+
+def warn(msg):
+    # Shows up as an annotation in GitHub Actions, plain text elsewhere.
+    prefix = "::warning::" if os.environ.get("GITHUB_ACTIONS") else "WARNING: "
+    print(prefix + msg)
+
+
+def fetch(url):
+    last = None
+    for attempt in range(1, 4):
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+            with urllib.request.urlopen(req, timeout=90) as resp:
+                if resp.status != 200:
+                    raise BuildError(f"HTTP {resp.status}")
+                return resp.read().decode("utf-8-sig")
+        except Exception as e:  # retried, then re-raised as BuildError
+            last = e
+            print(f"  attempt {attempt}/3 failed for {url}: {e}", file=sys.stderr)
+            if attempt < 3:
+                time.sleep(10 * attempt)
+    raise BuildError(f"download failed after 3 attempts: {url}: {last}")
+
+
+def clean_name(s):
+    """Decode HTML entities (&amp; etc.) and collapse all whitespace."""
+    return " ".join(html.unescape(s).split())
+
+
+def parse_ieee_csv(text, registry, key_len):
+    reader = csv.reader(io.StringIO(text))
+    header = next(reader, None)
+    if not header or [h.strip() for h in header[:3]] != ["Registry", "Assignment", "Organization Name"]:
+        raise BuildError(f"unexpected IEEE {registry} CSV header: {header}")
+    out = {}
+    for row in reader:
+        if len(row) < 3 or row[0].strip() != registry:
+            continue
+        key = row[1].strip().upper()
+        name = clean_name(row[2])
+        if len(key) == key_len and HEX.fullmatch(key) and name:
+            out.setdefault(key, name)
+    return out
+
+
+def _yaml_scalar(s):
+    if len(s) >= 2 and s[0] == s[-1] == "'":
+        return s[1:-1].replace("''", "'")
+    if len(s) >= 2 and s[0] == s[-1] == '"':
+        try:
+            return json.loads(s)
+        except ValueError as e:
+            raise BuildError(f"cannot decode YAML string {s!r}: {e}")
+    return s
+
+
+def parse_sig_yaml(text):
+    """Parse company_identifiers.yaml without a YAML dependency.
+
+    The file is a flat list of entries of the form
+        - value: 0x004C
+          name: 'Apple, Inc.'
+    """
+    out = {}
+    value = None
+    for line in text.splitlines():
+        m = re.match(r"^\s*-\s*value:\s*0x([0-9A-Fa-f]{1,4})\s*$", line)
+        if m:
+            value = m.group(1).upper().zfill(4)
+            continue
+        m = re.match(r"^\s*name:\s*(.+?)\s*$", line)
+        if m and value is not None:
+            name = clean_name(_yaml_scalar(m.group(1)))
+            if name:
+                out.setdefault(value, name)
+            value = None
+    return out
+
+
+def require(label, data, minimum):
+    print(f"  {label}: {len(data)} entries")
+    if len(data) < minimum:
+        raise BuildError(f"{label}: only {len(data)} entries, expected at least {minimum}; refusing to write")
+
+
+def curate(table, registry, kind):
+    out = {}
+    for key, c in table.items():
+        name = registry.get(key)
+        if name is None:
+            warn(f"curated {kind} {key} dropped: not assigned in the registry")
+            continue
+        if c["expect"].lower() not in name.lower():
+            warn(f"curated {kind} {key} dropped: registry says {name!r}, curated entry expects {c['expect']!r}")
+            continue
+        out[key] = {"v": name, "t": c["t"], "r": c["r"]}
+    return out
+
+# ---------------------------------------------------------------------------
+# Ports of the ThreatScan parsers (DimaKarma/threat-scan src/Program.cs:
+# RegistrySyncService.FastParseLightOuis and FullRegistryManager.ParseFullJsonFile).
+# Validation re-reads the generated text with these and requires the result to
+# equal the data that was meant to be written.
+# ---------------------------------------------------------------------------
+def app_parse_light(js):
+    out = {}
+    o = js.find('"ouis":')
+    if o < 0:
+        return out
+    brace = js.find("{", o)
+    if brace < 0:
+        return out
+    i = brace + 1
+    while i < len(js):
+        ks = js.find('"', i)
+        if ks < 0:
+            break
+        ke = js.find('"', ks + 1)
+        if ke < 0:
+            break
+        oui = js[ks + 1:ke].strip()
+        if len(oui) == 6:
+            vt = js.find('"v":"', ke)
+            if 0 <= vt < ke + 50:
+                vs = vt + 5
+                ve = js.find('"', vs)
+                if ve > vs:
+                    out[oui] = js[vs:ve]
+        nxt = js.find("}", ke)
+        if nxt < 0:
+            break
+        i = nxt + 1
+        if js[i - 1] == "}" and i < len(js) and js[i] == "}":
+            break
+    return out
+
+
+def _app_kv(js, i, end, d):
+    while i < end:
+        ks = js.find('"', i)
+        if ks < 0 or ks >= end:
+            break
+        ke = js.find('"', ks + 1)
+        if ke < 0 or ke >= end:
+            break
+        key = js[ks + 1:ke]
+        vs = js.find('"', ke + 1)
+        if vs < 0 or vs >= end:
+            break
+        ve = js.find('"', vs + 1)
+        while ve > 0 and js[ve - 1] == "\\":
+            ve = js.find('"', ve + 1)
+        if ve < 0 or ve >= end:
+            break
+        d[key] = js[vs + 1:ve].replace('\\"', '"').replace("\\\\", "\\")
+        i = ve + 1
+
+
+def app_parse_full(js):
+    ouis, companies = {}, {}
+    o = js.find('"ouis":{')
+    if o >= 0:
+        start = o + 8
+        end = js.find('},"companies":', start)
+        if end < 0:
+            end = js.find("}", start)
+        if end > start:
+            _app_kv(js, start, end, ouis)
+    c = js.find('"companies":{')
+    if c >= 0:
+        start = c + 13
+        end = js.rfind("}")
+        if end > start:
+            _app_kv(js, start, end, companies)
+    return ouis, companies
+
+def validate(light_text, full_text):
+    errors = []
+
+    def check(cond, msg):
+        if not cond:
+            errors.append(msg)
+
     try:
-        req = urllib.request.Request(IEEE_CSV_URL, headers={"User-Agent": "ThreatScanCompiler/3.0"})
-        with urllib.request.urlopen(req, timeout=15) as resp:
-            content = resp.read().decode('utf-8', errors='ignore')
-            reader = csv.reader(io.StringIO(content))
-            header = next(reader, None)
-            for row in reader:
-                if len(row) >= 3:
-                    assignment = row[1].strip().upper().replace(":", "").replace("-", "")
-                    org_name = row[2].strip()
-                    if len(assignment) == 6 and org_name:
-                        ouis[assignment] = org_name
-        print(f"Successfully fetched {len(ouis)} IEEE OUI records.")
-    except Exception as e:
-        print(f"Note: IEEE upstream fetch skipped or failed: {e}. Generating from curated catalog.")
-    return ouis
+        light = json.loads(light_text)
+        full = json.loads(full_text)
+    except ValueError as e:
+        raise BuildError(f"generated JSON does not parse: {e}")
 
-def build_datasets():
-    version_str = datetime.utcnow().strftime("%Y.%m.%d")
-    timestamp_str = datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%SZ")
+    keys = list(full)
+    check(keys[-2:] == ["ouis", "companies"], f"registry_full.json key order must end with ouis, companies (got {keys})")
 
-    # 1. Build Tier 1: threat_signatures_light.json
+    ouis, ouis_m, ouis_s, companies = (full.get(k, {}) for k in ("ouis", "ouis_m", "ouis_s", "companies"))
+    check(len(ouis) >= MIN_MAL, f"ouis: {len(ouis)} < {MIN_MAL}")
+    check(len(ouis_m) >= MIN_MAM, f"ouis_m: {len(ouis_m)} < {MIN_MAM}")
+    check(len(ouis_s) >= MIN_MAS, f"ouis_s: {len(ouis_s)} < {MIN_MAS}")
+    check(len(companies) >= MIN_SIG, f"companies: {len(companies)} < {MIN_SIG}")
+    for label, table, n in (("ouis", ouis, 6), ("ouis_m", ouis_m, 7), ("ouis_s", ouis_s, 9), ("companies", companies, 4)):
+        bad = [k for k, v in table.items() if len(k) != n or not HEX.fullmatch(k) or not isinstance(v, str) or not v]
+        check(not bad, f"{label}: {len(bad)} malformed entries, e.g. {bad[:5]}")
+        ents = [k for k, v in table.items() if isinstance(v, str) and re.search(r"&(amp|lt|gt|quot|#\d+|#x[0-9a-fA-F]+);", v)]
+        check(not ents, f"{label}: undecoded HTML entities in {ents[:5]}")
+
+    for k, want in SPOT_OUIS.items():
+        check(want.lower() in ouis.get(k, "").lower(), f"spot check OUI {k}: expected {want!r}, got {ouis.get(k)!r}")
+    for k, want in SPOT_COMPANIES.items():
+        check(want.lower() in companies.get(k, "").lower(), f"spot check company 0x{k}: expected {want!r}, got {companies.get(k)!r}")
+
+    l_ouis = light.get("ouis", {})
+    l_comp = light.get("companies", {})
+    check(len(l_ouis) >= MIN_LIGHT_OUIS, f"light ouis: {len(l_ouis)} < {MIN_LIGHT_OUIS}")
+    check(len(l_comp) >= MIN_LIGHT_COMPANIES, f"light companies: {len(l_comp)} < {MIN_LIGHT_COMPANIES}")
+    for k, e in l_ouis.items():
+        check(ouis.get(k) == e.get("v"), f"light OUI {k}: name {e.get('v')!r} differs from IEEE {ouis.get(k)!r}")
+        check(e.get("r") in (0, 1, 2), f"light OUI {k}: bad risk {e.get('r')!r}")
+    for k, e in l_comp.items():
+        check(companies.get(k) == e.get("v"), f"light company {k}: name {e.get('v')!r} differs from SIG {companies.get(k)!r}")
+        check(e.get("r") in (0, 1, 2), f"light company {k}: bad risk {e.get('r')!r}")
+
+    for label, text in (("light", light_text), ("full", full_text)):
+        check("\\u" not in text, f"{label}: contains \\u escapes")
+        check("\n" not in text, f"{label}: not compact (contains newlines)")
+    check('"v":"' in light_text and '"v": "' not in light_text, 'light: must use "v":"" with no space (app parser)')
+
+    # Re-read with the app's own parsing logic.
+    app_light = app_parse_light(light_text)
+    want_light = {k: e["v"] for k, e in l_ouis.items()}
+    check(app_light == want_light, f"app light parser reads {len(app_light)} OUIs, expected {len(want_light)} identical entries")
+    app_ouis, app_comp = app_parse_full(full_text)
+    check(app_ouis == ouis, f"app full parser reads {len(app_ouis)} ouis, expected {len(ouis)} identical entries")
+    check(app_comp == companies, f"app full parser reads {len(app_comp)} companies, expected {len(companies)} identical entries")
+
+    if errors:
+        raise BuildError("validation failed:\n  - " + "\n  - ".join(errors))
+    print(f"[OK] validation passed: ouis={len(ouis)} ouis_m={len(ouis_m)} ouis_s={len(ouis_s)} "
+          f"companies={len(companies)} light_ouis={len(l_ouis)} light_companies={len(l_comp)}")
+
+
+def dumps(obj):
+    return json.dumps(obj, ensure_ascii=False, separators=SEPARATORS)
+
+
+def write_atomic(path, text):
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8", newline="") as f:
+        f.write(text)
+    os.replace(tmp, path)
+
+
+def build():
+    now = datetime.now(timezone.utc)
+    version = now.strftime("%Y.%m.%d")
+    generated_at = now.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    print("Downloading sources...")
+    mal = parse_ieee_csv(fetch(IEEE_MAL_URL), "MA-L", 6)
+    require("IEEE MA-L", mal, MIN_MAL)
+    mam = parse_ieee_csv(fetch(IEEE_MAM_URL), "MA-M", 7)
+    require("IEEE MA-M", mam, MIN_MAM)
+    mas = parse_ieee_csv(fetch(IEEE_MAS_URL), "MA-S", 9)
+    require("IEEE MA-S", mas, MIN_MAS)
+    sig = parse_sig_yaml(fetch(BT_YAML_URL))
+    require("Bluetooth SIG companies", sig, MIN_SIG)
+
     light_db = {
-        "version": version_str,
-        "generated_at": timestamp_str,
-        "ouis": CURATED_LIGHT_OUIS,
-        "companies": CURATED_LIGHT_COMPANIES,
-        "name_rules": CURATED_NAME_RULES
+        "version": version,
+        "generated_at": generated_at,
+        "ouis": curate(CURATED_OUIS, mal, "OUI"),
+        "companies": curate(CURATED_COMPANIES, sig, "company"),
+        "service_uuids": CURATED_SERVICE_UUIDS,
+        "name_rules": CURATED_NAME_RULES,
     }
 
-    with open(LIGHT_OUTPUT, "w", encoding="utf-8") as f:
-        json.dump(light_db, f, indent=2)
-    
-    light_size_kb = os.path.getsize(LIGHT_OUTPUT) / 1024
-    print(f"[OK] Generated Tier 1 Light DB: {LIGHT_OUTPUT} ({light_size_kb:.1f} KB)")
+    def by_key(d):
+        return dict(sorted(d.items()))
 
-    # 2. Build Tier 2: registry_full.json
-    full_ouis = fetch_ieee_ouis()
-
-    # Merge curated entries into full dictionary
-    for k, v in CURATED_LIGHT_OUIS.items():
-        if k not in full_ouis:
-            full_ouis[k] = v["v"]
-
-    full_companies = {}
-    for k, v in CURATED_LIGHT_COMPANIES.items():
-        full_companies[k] = v["v"]
-
+    # "ouis" must be immediately followed by "companies", and "companies" must
+    # be the last key (see module docstring).
     full_db = {
-        "version": version_str,
-        "generated_at": timestamp_str,
-        "ouis": full_ouis,
-        "companies": full_companies
+        "version": version,
+        "generated_at": generated_at,
+        "ouis_m": by_key(mam),
+        "ouis_s": by_key(mas),
+        "ouis": by_key(mal),
+        "companies": by_key(sig),
     }
 
-    # Compact JSON output for minimal transfer payload
-    with open(FULL_OUTPUT, "w", encoding="utf-8") as f:
-        json.dump(full_db, f, separators=(',', ':'))
+    light_text = dumps(light_db)
+    full_text = dumps(full_db)
+    validate(light_text, full_text)
 
-    full_size_kb = os.path.getsize(FULL_OUTPUT) / 1024
-    print(f"[OK] Generated Tier 2 Full DB: {FULL_OUTPUT} ({full_size_kb:.1f} KB, ~{full_size_kb*0.28:.1f} KB gzipped)")
+    os.makedirs(OUTPUT_DIR, exist_ok=True)
+    write_atomic(LIGHT_OUTPUT, light_text)
+    write_atomic(FULL_OUTPUT, full_text)
+    for p in (LIGHT_OUTPUT, FULL_OUTPUT):
+        print(f"[OK] wrote {os.path.relpath(p, ROOT)} ({os.path.getsize(p) / 1024:.1f} KB)")
+
+
+def check_existing():
+    with open(LIGHT_OUTPUT, encoding="utf-8") as f:
+        light_text = f.read()
+    with open(FULL_OUTPUT, encoding="utf-8") as f:
+        full_text = f.read()
+    validate(light_text, full_text)
+
+
+def main(argv):
+    try:
+        if "--check" in argv:
+            check_existing()
+        else:
+            build()
+    except BuildError as e:
+        print(f"ERROR: {e}", file=sys.stderr)
+        return 1
+    return 0
+
 
 if __name__ == "__main__":
-    build_datasets()
+    sys.exit(main(sys.argv[1:]))

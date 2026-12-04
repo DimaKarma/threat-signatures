@@ -1,0 +1,111 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ThreatScan Privacy Policy</title>
+<style>
+  body { font-family: "Segoe UI", system-ui, -apple-system, sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 20px 64px; line-height: 1.6; color: #1d2b2e; background: #fbfdfd; }
+  h1 { font-size: 1.8em; margin-top: 1.2em; } h2 { font-size: 1.25em; margin-top: 1.6em; border-bottom: 1px solid #d5e3e1; padding-bottom: 4px; }
+  code { background: #eef4f3; padding: 1px 5px; border-radius: 4px; font-size: 0.92em; }
+  table { border-collapse: collapse; width: 100%; margin: 12px 0; font-size: 0.95em; } th, td { border: 1px solid #cfdedb; padding: 8px 10px; text-align: left; vertical-align: top; } th { background: #e6f2f0; }
+  a { color: #00796b; } hr { margin: 48px 0; border: 0; border-top: 2px solid #cfdedb; } nav { font-size: 0.95em; }
+</style>
+</head>
+<body>
+<nav><a href="#en">English</a> | <a href="#ru">Русский</a></nav>
+<h1 id="en">ThreatScan Privacy Policy</h1>
+<p>Last updated: 2026-12-04</p>
+<p>ThreatScan is a Windows app that helps you look for network cameras and Bluetooth trackers near you, for example in a hotel room or a rented apartment. It cannot guarantee finding every device.</p>
+<h2>Summary</h2>
+<ul>
+<li>Scanning happens on your PC. Scan results stay in the app&#39;s memory and are not uploaded anywhere.</li>
+<li>There are no accounts, no analytics, no advertising and no tracking.</li>
+<li>The app downloads public device signature files from GitHub.</li>
+<li>Only if you turn on <strong>Online vendor lookup</strong> (off by default), the vendor prefix of some MAC addresses is sent to two public lookup services (details below).</li>
+</ul>
+<h2>What the app scans</h2>
+<p>When you click the scan button, ThreatScan, on your PC:</p>
+<ol>
+<li>Reads the Windows ARP table (<code>arp -a</code>) to list devices your PC already knows on the local network.</li>
+<li>Tries short TCP connections to a fixed list of camera-related ports (RTSP, ONVIF, DVR and web management ports) on addresses in your local subnet, and asks devices that answer for their server banner (RTSP <code>OPTIONS</code>, ONVIF device information, HTTP page title). These requests go only to devices on your local network.</li>
+<li>Sends local multicast discovery messages (SSDP and ONVIF WS-Discovery) on the local network.</li>
+<li>Listens for Bluetooth Low Energy advertisements for about 20 seconds. If Bluetooth is off, the app asks you before turning it on, and turns it off again after the scan. If you say no, the Bluetooth part is skipped.</li>
+<li>When you click <strong>Investigate</strong> on a device, sends NetBIOS and mDNS name queries to that local device.</li>
+</ol>
+<p>Scan results (device names, IP and MAC addresses, signal strength) are kept in memory while the app is open and are not saved to disk or sent anywhere.</p>
+<h2>What goes over the internet</h2>
+<table>
+<tr><th>When</th><th>Where</th><th>What is sent</th></tr>
+<tr><td>At start-up</td><td><code>raw.githubusercontent.com</code> (GitHub)</td><td>A normal HTTPS download request for the public signature file <code>threat_signatures_light.json</code> (with an ETag check). No device data is sent.</td></tr>
+<tr><td>When you click <strong>Investigate</strong></td><td><code>raw.githubusercontent.com</code> (GitHub)</td><td>A normal HTTPS download request for the public file <code>registry_full.json</code>. No device data is sent.</td></tr>
+<tr><td>Only if you turned on <strong>Online vendor lookup</strong> and a device&#39;s vendor is not in the local databases</td><td><code>api.maclookup.app</code> and <code>macvendors.co</code></td><td>The first 6 hex digits of the device&#39;s MAC address (the manufacturer prefix, for example <code>A4C138</code>). Never the full MAC address, never IP addresses or device names. Randomized (private) MAC addresses are never looked up.</td></tr>
+</table>
+<p>Like any web request, these services can see your public IP address and the app&#39;s user agent. Their own privacy policies apply to what they log. You can turn Online vendor lookup off at any time in the app; it is off by default.</p>
+<p>To find its local network address the app opens a UDP socket &quot;towards&quot; <code>8.8.8.8</code>; this only asks Windows which network interface to use and sends no data.</p>
+<p>Clicking a link in the app (such as this privacy policy) opens it in your default web browser.</p>
+<p>The app window uses the Microsoft Edge WebView2 Runtime, a Windows component that Microsoft installs and updates. ThreatScan only shows its own built-in page from your PC; it does not load web content from the internet.</p>
+<h2>Data stored on your PC</h2>
+<p>In <code>%LOCALAPPDATA%\ThreatScan\</code> (in the Store version Windows may keep this inside the app&#39;s private package folder):</p>
+<ul>
+<li>downloaded signature files (cache),</li>
+<li><code>settings\settings.ini</code> with your Online vendor lookup choice,</li>
+<li><code>WebView2\</code> with the app window&#39;s browser data.</li>
+</ul>
+<p>While the app runs it also keeps a small file with its local port number in <code>%TEMP%</code> (deleted on exit).</p>
+<p>Uninstalling the app removes the package data. You can also delete the folder yourself.</p>
+<h2>Children</h2>
+<p>The app does not collect personal data from anyone, including children.</p>
+<h2>Changes</h2>
+<p>If this policy changes, the new version will be published at this address with a new date.</p>
+<h2>Contact</h2>
+<p>Questions or requests: open an issue at <a href="https://github.com/DimaKarma/threat-scan/issues">https://github.com/DimaKarma/threat-scan/issues</a>.</p>
+<hr>
+<h1 id="ru" lang="ru"></h1>
+<p>Обновлено: 2026-12-04</p>
+<p>ThreatScan — приложение для Windows, которое помогает искать сетевые камеры и Bluetooth-трекеры рядом с вами, например в гостиничном номере или съёмной квартире. Приложение не может гарантировать, что найдёт все устройства.</p>
+<h2>Коротко</h2>
+<ul>
+<li>Сканирование выполняется на вашем компьютере. Результаты остаются в памяти приложения и никуда не отправляются.</li>
+<li>Нет аккаунтов, аналитики, рекламы и отслеживания.</li>
+<li>Приложение скачивает публичные файлы сигнатур устройств с GitHub.</li>
+<li>Только если вы включите <strong>Online vendor lookup</strong> (онлайн-определение производителя; по умолчанию выключено), префикс производителя некоторых MAC-адресов отправляется в два публичных сервиса (подробнее ниже).</li>
+</ul>
+<h2>Что сканирует приложение</h2>
+<p>После нажатия кнопки сканирования ThreatScan на вашем компьютере:</p>
+<ol>
+<li>Читает ARP-таблицу Windows (<code>arp -a</code>) — список устройств локальной сети, которые уже известны компьютеру.</li>
+<li>Делает короткие TCP-подключения к фиксированному списку портов, типичных для камер (RTSP, ONVIF, порты видеорегистраторов и веб-интерфейсов), на адресах вашей локальной подсети и запрашивает у ответивших устройств их баннер (RTSP <code>OPTIONS</code>, сведения ONVIF, заголовок веб-страницы). Эти запросы идут только к устройствам в локальной сети.</li>
+<li>Отправляет в локальную сеть multicast-запросы обнаружения (SSDP и ONVIF WS-Discovery).</li>
+<li>Около 20 секунд принимает рекламные пакеты Bluetooth Low Energy. Если Bluetooth выключен, приложение спрашивает разрешения, прежде чем его включить, и выключает его обратно после сканирования. Если вы отказываетесь, Bluetooth-часть пропускается.</li>
+<li>При нажатии <strong>Investigate</strong> на устройстве отправляет этому локальному устройству запросы имён NetBIOS и mDNS.</li>
+</ol>
+<p>Результаты сканирования (имена устройств, IP- и MAC-адреса, уровень сигнала) хранятся в памяти, пока приложение открыто, не сохраняются на диск и никуда не отправляются.</p>
+<h2>Что передаётся через интернет</h2>
+<table>
+<tr><th>Когда</th><th>Куда</th><th>Что отправляется</th></tr>
+<tr><td>При запуске</td><td><code>raw.githubusercontent.com</code> (GitHub)</td><td>Обычный HTTPS-запрос на скачивание публичного файла сигнатур <code>threat_signatures_light.json</code> (с проверкой ETag). Данные об устройствах не отправляются.</td></tr>
+<tr><td>При нажатии <strong>Investigate</strong></td><td><code>raw.githubusercontent.com</code> (GitHub)</td><td>Обычный HTTPS-запрос на скачивание публичного файла <code>registry_full.json</code>. Данные об устройствах не отправляются.</td></tr>
+<tr><td>Только если вы включили <strong>Online vendor lookup</strong> и производителя нет в локальных базах</td><td><code>api.maclookup.app</code> и <code>macvendors.co</code></td><td>Первые 6 шестнадцатеричных цифр MAC-адреса устройства (префикс производителя, например <code>A4C138</code>). Никогда — полный MAC-адрес, IP-адреса или имена устройств. Случайные (приватные) MAC-адреса не проверяются.</td></tr>
+</table>
+<p>Как и при любом веб-запросе, эти сервисы видят ваш публичный IP-адрес и user agent приложения; на то, что они записывают, распространяются их собственные политики. Online vendor lookup можно выключить в приложении в любой момент; по умолчанию он выключен.</p>
+<p>Чтобы узнать свой адрес в локальной сети, приложение открывает UDP-сокет &#171;в сторону&#187; <code>8.8.8.8</code>; это лишь спрашивает Windows, какой сетевой интерфейс использовать, и никаких данных не отправляет.</p>
+<p>Ссылки в приложении (например, на эту политику) открываются в вашем браузере по умолчанию.</p>
+<p>Окно приложения использует Microsoft Edge WebView2 Runtime — компонент Windows, который устанавливает и обновляет Microsoft. ThreatScan показывает только собственную встроенную страницу с вашего компьютера и не загружает веб-содержимое из интернета.</p>
+<h2>Что хранится на компьютере</h2>
+<p>В <code>%LOCALAPPDATA%\ThreatScan\</code> (в версии из Store Windows может хранить это в личной папке пакета приложения):</p>
+<ul>
+<li>кэш скачанных файлов сигнатур,</li>
+<li><code>settings\settings.ini</code> с вашим выбором Online vendor lookup,</li>
+<li><code>WebView2\</code> — данные браузерного окна приложения.</li>
+</ul>
+<p>Пока приложение работает, оно также держит в <code>%TEMP%</code> маленький файл с номером своего локального порта (удаляется при выходе).</p>
+<p>При удалении приложения данные пакета удаляются. Папку можно удалить и вручную.</p>
+<h2>Дети</h2>
+<p>Приложение не собирает персональные данные ни у кого, в том числе у детей.</p>
+<h2>Изменения</h2>
+<p>Если политика изменится, новая версия будет опубликована по этому же адресу с новой датой.</p>
+<h2>Связь</h2>
+<p>Вопросы и запросы: создайте issue на <a href="https://github.com/DimaKarma/threat-scan/issues">https://github.com/DimaKarma/threat-scan/issues</a>.</p>
+</body>
+</html>
