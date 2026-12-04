@@ -22,7 +22,7 @@
 <li>Scanning happens on your PC. Scan results stay in the app&#39;s memory and are not uploaded anywhere.</li>
 <li>There are no accounts, no analytics, no advertising and no tracking.</li>
 <li>The app downloads public device signature files from GitHub.</li>
-<li>Only if you turn on <strong>Online vendor lookup</strong> (off by default), the vendor prefix of some MAC addresses is sent to two public lookup services (details below).</li>
+<li>Device manufacturers are looked up on your PC in a local copy of the public IEEE and Bluetooth SIG lists; MAC addresses are never sent anywhere.</li>
 </ul>
 <h2>What the app scans</h2>
 <p>When you click the scan button, ThreatScan, on your PC:</p>
@@ -37,11 +37,9 @@
 <h2>What goes over the internet</h2>
 <table>
 <tr><th>When</th><th>Where</th><th>What is sent</th></tr>
-<tr><td>At start-up</td><td><code>raw.githubusercontent.com</code> (GitHub)</td><td>A normal HTTPS download request for the public signature file <code>threat_signatures_light.json</code> (with an ETag check). No device data is sent.</td></tr>
-<tr><td>When you click <strong>Investigate</strong></td><td><code>raw.githubusercontent.com</code> (GitHub)</td><td>A normal HTTPS download request for the public file <code>registry_full.json</code>. No device data is sent.</td></tr>
-<tr><td>Only if you turned on <strong>Online vendor lookup</strong> and a device&#39;s vendor is not in the local databases</td><td><code>api.maclookup.app</code> and <code>macvendors.co</code></td><td>The first 6 hex digits of the device&#39;s MAC address (the manufacturer prefix, for example <code>A4C138</code>). Never the full MAC address, never IP addresses or device names. Randomized (private) MAC addresses are never looked up.</td></tr>
+<tr><td>At start-up</td><td><code>raw.githubusercontent.com</code> (GitHub)</td><td>Normal HTTPS download requests for the public signature files <code>threat_signatures_light.json</code> and, when the local copy is missing or older than 30 days, <code>registry_full.json</code> (the IEEE and Bluetooth SIG manufacturer lists), with an ETag check. A failed download is retried at most every 10 minutes. No device data is sent.</td></tr>
 </table>
-<p>Like any web request, these services can see your public IP address and the app&#39;s user agent. Their own privacy policies apply to what they log. You can turn Online vendor lookup off at any time in the app; it is off by default.</p>
+<p>Like any web request, GitHub can see your public IP address and the app&#39;s user agent; GitHub&#39;s privacy statement applies. Manufacturer names are looked up on your PC in these files; MAC addresses and other scan results are never sent anywhere.</p>
 <p>To find its local network address the app opens a UDP socket &quot;towards&quot; <code>8.8.8.8</code>; this only asks Windows which network interface to use and sends no data.</p>
 <p>Clicking a link in the app (such as this privacy policy) opens it in your default web browser.</p>
 <p>The app window uses the Microsoft Edge WebView2 Runtime, a Windows component that Microsoft installs and updates. ThreatScan only shows its own built-in page from your PC; it does not load web content from the internet.</p>
@@ -49,7 +47,6 @@
 <p>In <code>%LOCALAPPDATA%\ThreatScan\</code> (in the Store version Windows may keep this inside the app&#39;s private package folder):</p>
 <ul>
 <li>downloaded signature files (cache),</li>
-<li><code>settings\settings.ini</code> with your Online vendor lookup choice,</li>
 <li><code>WebView2\</code> with the app window&#39;s browser data.</li>
 </ul>
 <p>While the app runs it also keeps a small file with its local port number in <code>%TEMP%</code> (deleted on exit).</p>
@@ -59,9 +56,9 @@
 <h2>Changes</h2>
 <p>If this policy changes, the new version will be published at this address with a new date.</p>
 <h2>Contact</h2>
-<p>Questions or requests: open an issue at <a href="https://github.com/DimaKarma/threat-scan/issues">https://github.com/DimaKarma/threat-scan/issues</a>.</p>
+<p>Questions or requests: open an issue at <a href="https://github.com/DimaKarma/threat-signatures/issues">https://github.com/DimaKarma/threat-signatures/issues</a>.</p>
 <hr>
-<h1 id="ru" lang="ru"></h1>
+<h1 id="ru" lang="ru">Политика конфиденциальности ThreatScan</h1>
 <p>Обновлено: 2026-12-04</p>
 <p>ThreatScan — приложение для Windows, которое помогает искать сетевые камеры и Bluetooth-трекеры рядом с вами, например в гостиничном номере или съёмной квартире. Приложение не может гарантировать, что найдёт все устройства.</p>
 <h2>Коротко</h2>
@@ -69,7 +66,7 @@
 <li>Сканирование выполняется на вашем компьютере. Результаты остаются в памяти приложения и никуда не отправляются.</li>
 <li>Нет аккаунтов, аналитики, рекламы и отслеживания.</li>
 <li>Приложение скачивает публичные файлы сигнатур устройств с GitHub.</li>
-<li>Только если вы включите <strong>Online vendor lookup</strong> (онлайн-определение производителя; по умолчанию выключено), префикс производителя некоторых MAC-адресов отправляется в два публичных сервиса (подробнее ниже).</li>
+<li>Производители устройств определяются на вашем компьютере по локальной копии публичных списков IEEE и Bluetooth SIG; MAC-адреса никуда не отправляются.</li>
 </ul>
 <h2>Что сканирует приложение</h2>
 <p>После нажатия кнопки сканирования ThreatScan на вашем компьютере:</p>
@@ -84,11 +81,9 @@
 <h2>Что передаётся через интернет</h2>
 <table>
 <tr><th>Когда</th><th>Куда</th><th>Что отправляется</th></tr>
-<tr><td>При запуске</td><td><code>raw.githubusercontent.com</code> (GitHub)</td><td>Обычный HTTPS-запрос на скачивание публичного файла сигнатур <code>threat_signatures_light.json</code> (с проверкой ETag). Данные об устройствах не отправляются.</td></tr>
-<tr><td>При нажатии <strong>Investigate</strong></td><td><code>raw.githubusercontent.com</code> (GitHub)</td><td>Обычный HTTPS-запрос на скачивание публичного файла <code>registry_full.json</code>. Данные об устройствах не отправляются.</td></tr>
-<tr><td>Только если вы включили <strong>Online vendor lookup</strong> и производителя нет в локальных базах</td><td><code>api.maclookup.app</code> и <code>macvendors.co</code></td><td>Первые 6 шестнадцатеричных цифр MAC-адреса устройства (префикс производителя, например <code>A4C138</code>). Никогда — полный MAC-адрес, IP-адреса или имена устройств. Случайные (приватные) MAC-адреса не проверяются.</td></tr>
+<tr><td>При запуске</td><td><code>raw.githubusercontent.com</code> (GitHub)</td><td>Обычные HTTPS-запросы на скачивание публичных файлов сигнатур <code>threat_signatures_light.json</code> и — если локальной копии нет или ей больше 30 дней — <code>registry_full.json</code> (списки производителей IEEE и Bluetooth SIG), с проверкой ETag. Неудачная загрузка повторяется не чаще раза в 10 минут. Данные об устройствах не отправляются.</td></tr>
 </table>
-<p>Как и при любом веб-запросе, эти сервисы видят ваш публичный IP-адрес и user agent приложения; на то, что они записывают, распространяются их собственные политики. Online vendor lookup можно выключить в приложении в любой момент; по умолчанию он выключен.</p>
+<p>Как и при любом веб-запросе, GitHub видит ваш публичный IP-адрес и user agent приложения; действует заявление о конфиденциальности GitHub. Производители определяются на вашем компьютере по этим файлам; MAC-адреса и другие результаты сканирования никуда не отправляются.</p>
 <p>Чтобы узнать свой адрес в локальной сети, приложение открывает UDP-сокет &#171;в сторону&#187; <code>8.8.8.8</code>; это лишь спрашивает Windows, какой сетевой интерфейс использовать, и никаких данных не отправляет.</p>
 <p>Ссылки в приложении (например, на эту политику) открываются в вашем браузере по умолчанию.</p>
 <p>Окно приложения использует Microsoft Edge WebView2 Runtime — компонент Windows, который устанавливает и обновляет Microsoft. ThreatScan показывает только собственную встроенную страницу с вашего компьютера и не загружает веб-содержимое из интернета.</p>
@@ -96,7 +91,6 @@
 <p>В <code>%LOCALAPPDATA%\ThreatScan\</code> (в версии из Store Windows может хранить это в личной папке пакета приложения):</p>
 <ul>
 <li>кэш скачанных файлов сигнатур,</li>
-<li><code>settings\settings.ini</code> с вашим выбором Online vendor lookup,</li>
 <li><code>WebView2\</code> — данные браузерного окна приложения.</li>
 </ul>
 <p>Пока приложение работает, оно также держит в <code>%TEMP%</code> маленький файл с номером своего локального порта (удаляется при выходе).</p>
@@ -106,6 +100,6 @@
 <h2>Изменения</h2>
 <p>Если политика изменится, новая версия будет опубликована по этому же адресу с новой датой.</p>
 <h2>Связь</h2>
-<p>Вопросы и запросы: создайте issue на <a href="https://github.com/DimaKarma/threat-scan/issues">https://github.com/DimaKarma/threat-scan/issues</a>.</p>
+<p>Вопросы и запросы: создайте issue на <a href="https://github.com/DimaKarma/threat-signatures/issues">https://github.com/DimaKarma/threat-signatures/issues</a>.</p>
 </body>
 </html>
