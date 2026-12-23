@@ -22,16 +22,19 @@ jobs:
         shell: bash
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: '3.11'
 
+      - name: Unit tests
+        run: python -m unittest discover -s tests
+
       # Exits non-zero (and the job fails) if a source cannot be downloaded,
-      # returns too few rows, or the output fails validation. Nothing is
-      # written in that case.
+      # returns too few rows, the output fails validation, or it lost too much
+      # compared with the last commit. Nothing is written in that case.
       - name: Compile registries
         run: python scripts/compile_registries.py
 
