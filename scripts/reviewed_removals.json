@@ -1,8 +1,16 @@
 {
-  "ouis": {},
+  "ouis": {
+    "2CAA8E": {
+      "base": "2026.12.04",
+      "reason": "Wyze sells plugs, bulbs and sensors too, so the maker alone is risk 1, not 2"
+    }
+  },
   "companies": {},
   "service_uuids": {},
   "name_rules": {
-    "Suite ": "2026-12-23: replaced by \"Suite\"; patterns are whole words now, so the trailing space is not needed"
+    "Suite ": {
+      "base": "2026.12.04",
+      "reason": "replaced by \"Suite\"; patterns are whole words now, so the trailing space is not needed"
+    }
   }
 }

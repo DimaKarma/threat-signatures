@@ -39,11 +39,14 @@ Fields:
   kind of device it is.
 
 `ouis` holds hand-picked prefixes plus every MA-L prefix that IEEE has assigned
-to a maker in the `CAMERA_MAKERS` table. That table matches whole words, so
-"Ring LLC" does not match "Some Engineering LLC".
+to a maker in two tables of the generator. `CAMERA_MAKERS` gives risk 2 and
+`k: camera`. `MIXED_MAKERS` (Ring, Wyze) gives risk 1 and no `k`, because these
+makers sell many devices without a camera. Both match whole words, so "Ring
+LLC" does not match "Some Engineering LLC".
 
 A `name_rules` pattern is a whole word: the characters next to it must not be
-letters. Digits and `_` are allowed, so `Dahua_1234` matches `Dahua`.
+letters. Digits and `_` are allowed, so `Dahua_1234` matches `Dahua`. Patterns
+shorter than 3 characters must be listed in `REVIEWED_SHORT_PATTERNS`.
 
 A curated entry is published only if the registry assigns it to the expected
 vendor; otherwise the build drops it with a warning, and the comparison with
@@ -92,19 +95,29 @@ The build fails (non-zero exit, nothing written, nothing committed) if:
 
 - a source cannot be downloaded or returns too few rows: 35,000 for IEEE MA-L,
   5,000 for MA-M and for MA-S, 3,000 company identifiers, 500 member UUIDs;
-- validation fails: key formats, fields, spot checks of well-known entries,
+- validation fails: key formats, duplicate keys, fields, spot checks of well-known entries,
   compact formatting, a re-parse with a port of the app's own parsers;
 - the new files lost too much compared with the last commit: more than 2% of
   the rows of a table, or any curated entry, or a lower risk level or a missing
   kind on one;
+- more than 10% of the makers in a table were renamed (from 2% there is a
+  warning; a higher risk level or a changed type on a curated entry also warns);
 - the version is not today's date by the clock of the source servers (one day
   of tolerance), or is older than the published version.
 
-To remove or lower a curated entry on purpose, add it with a reason to
-`scripts/reviewed_removals.json` in the same change.
+Two files record reviewed exceptions; the error message says what to add:
+
+- `scripts/reviewed_removals.json`: a curated entry that is removed or lowered
+  on purpose, with a reason and the published version it was reviewed against
+  (`base`). It stops applying once a newer version is published.
+- `scripts/reviewed_aliases.json`: a new registered name of the same company,
+  when IEEE or the Bluetooth SIG renamed it and the known words are gone. The
+  entry then stays with its category, kind and risk level.
 
 `.github/workflows/tests.yml` runs the unit tests and the same comparison on
-every pull request and on every push to `main`. To run them locally (Python
+every pull request and on every push to `main`. `--check` also requires the same
+valid date as version in both files, not older than the published one and at most
+one day ahead. To run them locally (Python
 3.11, no packages needed):
 
 ```
