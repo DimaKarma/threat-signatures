@@ -21,45 +21,66 @@ Outputs (compact JSON, UTF-8, non-ASCII written as-is, never \\u escapes):
       and "companies" must be the last key. New keys go before "ouis".
 
 The script exits non-zero and writes nothing if any source cannot be
-downloaded, returns fewer rows than expected, or the generated files fail
-validation (including a re-parse with a port of the app's own parsers).
+downloaded, returns fewer rows than expected, the generated files fail
+validation (including a re-parse with a port of the app's own parsers), or the
+new files lose too much compared with the last published ones (compare()).
 
 Usage:
-  python scripts/compile_registries.py          download, build, validate, write
-  python scripts/compile_registries.py --check  validate the files already in signatures/
+  python scripts/compile_registries.py          download, build, validate, compare, write
+  python scripts/compile_registries.py --check  validate and compare the files already in signatures/
+  --base REF   git commit that holds the last published files (default HEAD)
+
+A curated entry that is dropped on purpose goes into scripts/reviewed_removals.json,
+a new registered name of the same company into scripts/reviewed_aliases.json.
 """
 
+import argparse
 import csv
 import html
 import io
 import json
 import os
 import re
+import subprocess
 import sys
 import time
 import urllib.request
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+from email.utils import parsedate_to_datetime
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUTPUT_DIR = os.path.join(ROOT, "signatures")
 LIGHT_OUTPUT = os.path.join(OUTPUT_DIR, "threat_signatures_light.json")
 FULL_OUTPUT = os.path.join(OUTPUT_DIR, "registry_full.json")
+REVIEWED_REMOVALS = os.path.join(ROOT, "scripts", "reviewed_removals.json")
+REVIEWED_ALIASES = os.path.join(ROOT, "scripts", "reviewed_aliases.json")
 
 IEEE_MAL_URL = "https://standards-oui.ieee.org/oui/oui.csv"
 IEEE_MAM_URL = "https://standards-oui.ieee.org/oui28/mam.csv"
 IEEE_MAS_URL = "https://standards-oui.ieee.org/oui36/oui36.csv"
 BT_YAML_URL = "https://bitbucket.org/bluetooth-SIG/public/raw/main/assigned_numbers/company_identifiers/company_identifiers.yaml"
+BT_MEMBER_UUID_URL = "https://bitbucket.org/bluetooth-SIG/public/raw/main/assigned_numbers/uuids/member_uuids.yaml"
 
 # IEEE rejects some non-browser User-Agents, so send an ordinary one.
-USER_AGENT = "Mozilla/5.0 (compatible; threat-signatures-compiler/4.0; +https://github.com/DimaKarma/threat-signatures)"
+USER_AGENT = "Mozilla/5.0 (compatible; threat-signatures-compiler/5.0; +https://github.com/DimaKarma/threat-signatures)"
 
 # A source that returns fewer rows than this is treated as a failed download.
 MIN_MAL = 35000
 MIN_MAM = 5000
 MIN_MAS = 5000
 MIN_SIG = 3000
+MIN_MEMBER_UUIDS = 500
 MIN_LIGHT_OUIS = 40
 MIN_LIGHT_COMPANIES = 15
+
+# Compared with the last published files: more removed rows than this in one
+# table stops the build. Renamed makers give a warning first, then stop it.
+MAX_REMOVED_SHARE = 0.02
+WARN_RENAMED_SHARE = 0.02
+MAX_RENAMED_SHARE = 0.10
+# A fresh build is dated with the runner's clock. It must agree with the clock
+# of the servers the data came from.
+MAX_VERSION_DRIFT = timedelta(days=1)
 
 SEPARATORS = (",", ":")
 # ---------------------------------------------------------------------------
@@ -70,27 +91,30 @@ SEPARATORS = (",", ":")
 # not contain it (for example after a reassignment), the entry is dropped with
 # a warning. The published vendor name always comes from the registry.
 #
+# "k" is the device kind: "camera" or "tracker". It is left out when the maker
+# or ID covers other devices too. "r" stays the risk level, so an app does not
+# have to guess the kind from the risk.
+#
 # Only IEEE MA-L prefixes belong here. Randomised Bluetooth / Wi-Fi addresses
 # (locally administered or multicast bit set, BLE random addresses) are not
 # vendor prefixes and must not be listed.
 # ---------------------------------------------------------------------------
 CURATED_OUIS = {
     # CCTV and surveillance hardware
-    "4419B6": {"expect": "Hikvision", "t": "CCTV Surveillance Camera", "r": 2},
-    "54C415": {"expect": "Hikvision", "t": "CCTV Surveillance Camera", "r": 2},
-    "A41437": {"expect": "Hikvision", "t": "CCTV Surveillance Camera", "r": 2},
-    "2857BE": {"expect": "Hikvision", "t": "CCTV Surveillance Camera", "r": 2},
-    "E0508B": {"expect": "Dahua", "t": "CCTV Surveillance Camera", "r": 2},
-    "9002A9": {"expect": "Dahua", "t": "CCTV Surveillance Camera", "r": 2},
-    "3CEF8C": {"expect": "Dahua", "t": "CCTV Surveillance Camera", "r": 2},
-    "C0395A": {"expect": "Dahua", "t": "CCTV Surveillance Camera", "r": 2},
-    "48EA63": {"expect": "Uniview", "t": "Surveillance Camera System", "r": 2},
-    "EC71DB": {"expect": "Reolink", "t": "IP Camera System", "r": 2},
-    "00408C": {"expect": "Axis Communications", "t": "Network Camera / Surveillance", "r": 2},
-    "ACCC8E": {"expect": "Axis Communications", "t": "Network Camera / Surveillance", "r": 2},
-    "B8A44F": {"expect": "Axis Communications", "t": "Network Camera / Surveillance", "r": 2},
-    "E4AAEC": {"expect": "Hualai", "t": "Smart Security Camera (Wyze ODM)", "r": 2},
-    "2CAA8E": {"expect": "Wyze", "t": "Smart Security Camera", "r": 2},
+    "4419B6": {"expect": "Hikvision", "t": "CCTV Surveillance Camera", "r": 2, "k": "camera"},
+    "54C415": {"expect": "Hikvision", "t": "CCTV Surveillance Camera", "r": 2, "k": "camera"},
+    "A41437": {"expect": "Hikvision", "t": "CCTV Surveillance Camera", "r": 2, "k": "camera"},
+    "2857BE": {"expect": "Hikvision", "t": "CCTV Surveillance Camera", "r": 2, "k": "camera"},
+    "E0508B": {"expect": "Dahua", "t": "CCTV Surveillance Camera", "r": 2, "k": "camera"},
+    "9002A9": {"expect": "Dahua", "t": "CCTV Surveillance Camera", "r": 2, "k": "camera"},
+    "3CEF8C": {"expect": "Dahua", "t": "CCTV Surveillance Camera", "r": 2, "k": "camera"},
+    "C0395A": {"expect": "Dahua", "t": "CCTV Surveillance Camera", "r": 2, "k": "camera"},
+    "48EA63": {"expect": "Uniview", "t": "Surveillance Camera System", "r": 2, "k": "camera"},
+    "EC71DB": {"expect": "Reolink", "t": "IP Camera System", "r": 2, "k": "camera"},
+    "00408C": {"expect": "Axis Communications", "t": "Network Camera / Surveillance", "r": 2, "k": "camera"},
+    "ACCC8E": {"expect": "Axis Communications", "t": "Network Camera / Surveillance", "r": 2, "k": "camera"},
+    "B8A44F": {"expect": "Axis Communications", "t": "Network Camera / Surveillance", "r": 2, "k": "camera"},
+    "E4AAEC": {"expect": "Hualai", "t": "Smart Security Camera (Wyze ODM)", "r": 2, "k": "camera"},
     "641666": {"expect": "Nest Labs", "t": "Google Nest Camera / Doorbell / Thermostat", "r": 1},
 
     # Tuya smart IoT modules
@@ -102,7 +126,7 @@ CURATED_OUIS = {
     "A09208": {"expect": "Tuya", "t": "Tuya Smart IoT Module", "r": 1},
 
     # Espressif ESP32 / ESP8266 (DIY cameras and bugs, also many appliances)
-    "3C71BF": {"expect": "Espressif", "t": "ESP32/ESP8266 IoT (Possible DIY Bug/Cam)", "r": 1},
+    "3C71BF": {"expect": "Espressif", "t": "ESP32/ESP8266 IoT Module (can be a DIY camera)", "r": 1},
     "A4CF12": {"expect": "Espressif", "t": "ESP32/ESP8266 IoT Chipset", "r": 1},
     "246F28": {"expect": "Espressif", "t": "ESP32/ESP8266 IoT Chipset", "r": 1},
     "70039F": {"expect": "Espressif", "t": "ESP32/ESP8266 IoT Chipset", "r": 1},
@@ -135,7 +159,7 @@ CURATED_OUIS = {
     "D41368": {"expect": "Intellirocks", "t": "Govee Smart Sensor / Light", "r": 0},
     "98B8BC": {"expect": "Samsung", "t": "Samsung Consumer Device", "r": 0},
     "30CDA7": {"expect": "Samsung", "t": "Samsung Network Printer / Device", "r": 0},
-    "84C0EF": {"expect": "Samsung", "t": "Samsung SmartTag / Galaxy", "r": 0},
+    "84C0EF": {"expect": "Samsung", "t": "Samsung Consumer Device", "r": 0},
     "70AED5": {"expect": "Apple", "t": "Apple iPhone / Mac / Audio", "r": 0},
     "840F4C": {"expect": "Apple", "t": "Apple iPhone / Mac / Audio", "r": 0},
     "F01898": {"expect": "Apple", "t": "Apple iPhone / Mac / Audio", "r": 0},
@@ -148,13 +172,52 @@ CURATED_OUIS = {
     "DCA632": {"expect": "Raspberry Pi", "t": "Single Board Computer", "r": 1},
     "B827EB": {"expect": "Raspberry Pi", "t": "Single Board Computer", "r": 1},
 }
+
+# Camera makers. Every MA-L prefix whose registered name contains the words is
+# published as a camera, unless CURATED_OUIS already has the prefix. Matched on
+# whole words: a plain "ring llc" would also hit "Align Engineering LLC".
+# Public sources for the names: docs/DETECTION-SOURCES.md in the app repository.
+CAMERA_MAKERS = [
+    ("Hikvision", "CCTV Surveillance Camera"),
+    ("Dahua", "CCTV Surveillance Camera"),
+    ("Uniview", "Surveillance Camera System"),
+    ("Tiandy", "Surveillance Camera System"),
+    ("TVT Co", "Surveillance Camera System"),
+    ("Jovision", "Surveillance Camera System"),
+    ("Milesight", "Network Camera / Sensor"),
+    ("Hanwha Vision", "Network Camera / Surveillance"),
+    ("Samsung Techwin", "Network Camera / Surveillance"),
+    ("Axis Communications", "Network Camera / Surveillance"),
+    ("Vivotek", "Network Camera / Surveillance"),
+    ("GeoVision", "Network Camera / Surveillance"),
+    ("Mobotix", "Network Camera / Surveillance"),
+    ("Reolink", "IP Camera System"),
+    ("EZVIZ", "Smart Security Camera"),
+    ("Amcrest", "IP Camera System"),
+    ("Lorex", "IP Camera System"),
+    ("Swann", "IP Camera System"),
+    ("Gwelltimes", "Smart Security Camera"),
+    ("Hualai", "Smart Security Camera (Wyze ODM)"),
+    ("Xiaoyi", "Smart Security Camera"),
+    ("Netvue", "Smart Security Camera"),
+    ("Blink by Amazon", "Smart Security Camera"),
+    ("Arlo Technology", "Smart Security Camera"),
+]
+
+# Makers that sell cameras and many other devices. The maker alone gives
+# "worth checking" (risk 1) and no kind.
+MIXED_MAKERS = [
+    ("Ring LLC", "Ring device (doorbell, camera, alarm or chime)"),
+    ("Wyze Labs", "Wyze device (camera, plug, bulb or sensor)"),
+]
+
 # Bluetooth SIG company identifiers (manufacturer data), 4 hex digits.
 CURATED_COMPANIES = {
     "0006": {"expect": "Microsoft", "t": "Windows Device", "r": 0},
-    "004C": {"expect": "Apple", "t": "Apple Ecosystem (AirTag / Device)", "r": 0},
+    "004C": {"expect": "Apple", "t": "Apple Device", "r": 0},
     "0057": {"expect": "Harman", "t": "Bluetooth Audio Endpoint (JBL / AKG)", "r": 0},
     "0059": {"expect": "Nordic Semiconductor", "t": "IoT Beacon / Sensor", "r": 0},
-    "0075": {"expect": "Samsung", "t": "Samsung SmartTag / Galaxy", "r": 0},
+    "0075": {"expect": "Samsung", "t": "Samsung Device", "r": 0},
     "009E": {"expect": "Bose", "t": "Bose Bluetooth Audio", "r": 0},
     "00E0": {"expect": "Google", "t": "Google Device", "r": 0},
     "018E": {"expect": "Google", "t": "Google Device", "r": 0},
@@ -170,21 +233,31 @@ CURATED_COMPANIES = {
     "038D": {"expect": "Resmed", "t": "ResMed CPAP Medical Device", "r": 0},
     "038F": {"expect": "Xiaomi", "t": "Xiaomi Smart Device", "r": 0},
     "05A7": {"expect": "Sonos", "t": "Smart Audio Speaker", "r": 0},
-    "067C": {"expect": "Tile", "t": "Tile Tracking Beacon", "r": 2},
+    "067C": {"expect": "Tile", "t": "Tile Tracking Beacon", "r": 2, "k": "tracker"},
     "07D0": {"expect": "Tuya", "t": "Tuya Smart IoT (Module / Spy Cam / Plug)", "r": 1},
-    "0870": {"expect": "Wyze Labs", "t": "Wyze Smart Camera / Sensor", "r": 1},
-    "0C19": {"expect": "Arlo", "t": "Arlo Security Camera", "r": 2},
+    "0870": {"expect": "Wyze Labs", "t": "Wyze device (camera, plug, bulb or sensor)", "r": 1},
+    "0C19": {"expect": "Arlo", "t": "Arlo Security Camera", "r": 2, "k": "camera"},
     "0C64": {"expect": "dormakaba", "t": "Saflok Commercial Hotel Lock", "r": 0},
     "0CC2": {"expect": "Anker", "t": "Anker Device (Eufy Security Camera / Soundcore)", "r": 1},
 }
 
 # Bluetooth SIG member 16-bit service UUIDs (advertised service data, not
-# company identifiers). Source: assigned_numbers/uuids/member_uuids.yaml.
+# company identifiers). The name comes from member_uuids.yaml.
 CURATED_SERVICE_UUIDS = {
-    "FEED": {"v": "Tile, Inc.", "t": "Tile Tracking Beacon", "r": 2},
-    "FEEC": {"v": "Tile, Inc.", "t": "Tile Tracking Beacon", "r": 2},
-    "FD84": {"v": "Tile, Inc.", "t": "Tile Tracking Beacon", "r": 2},
+    "FEED": {"expect": "Tile", "t": "Tile Tracking Beacon", "r": 2, "k": "tracker"},
+    "FEEC": {"expect": "Tile", "t": "Tile Tracking Beacon", "r": 2, "k": "tracker"},
+    "FD84": {"expect": "Tile", "t": "Tile Tracking Beacon", "r": 2, "k": "tracker"},
+    "FD5A": {"expect": "Samsung", "t": "Samsung SmartTag", "r": 1, "k": "tracker"},
+    "FD59": {"expect": "Samsung", "t": "Samsung SmartTag (not set up)", "r": 1, "k": "tracker"},
 }
+
+# These need the payload to tell a tracker from something else, so the apps
+# decode them in code: FEAA is also Eddystone, FCB2 names no maker.
+FORBIDDEN_SERVICE_UUIDS = {"FEAA", "FCB2"}
+
+# Advertised-name rules, first match wins. A pattern is matched as whole words,
+# ignoring case: the characters before and after it must not be letters. Digits
+# and "_" are fine, so "GVH" matches "GVH5075" and "TY" does not match "Tyler".
 CURATED_NAME_RULES = [
     {"pattern": "Echo", "v": "Amazon Technologies, Inc.", "t": "Smart Speaker / Active Mic", "r": 1},
     {"pattern": "Alexa", "v": "Amazon Technologies, Inc.", "t": "Smart Speaker / Active Mic", "r": 1},
@@ -201,7 +274,7 @@ CURATED_NAME_RULES = [
     {"pattern": "Govee", "v": "Govee (Shenzhen Intellirocks)", "t": "Govee Smart Sensor / Light", "r": 0},
     {"pattern": "T_CL", "v": "TCL Electronics", "t": "TCL Smart TV / Screen", "r": 0},
     {"pattern": "TCL", "v": "TCL Electronics", "t": "TCL Smart TV / Screen", "r": 0},
-    {"pattern": "Suite ", "v": "Allegion (Schlage Commercial)", "t": "Allegion / Schlage Smart Door Lock", "r": 0},
+    {"pattern": "Suite", "v": "Allegion (Schlage Commercial)", "t": "Allegion / Schlage Smart Door Lock", "r": 0},
     {"pattern": "Schlage", "v": "Allegion (Schlage Commercial)", "t": "Allegion / Schlage Smart Door Lock", "r": 0},
     {"pattern": "VingCard", "v": "ASSA ABLOY Hospitality (VingCard)", "t": "VingCard Commercial Hotel Door Lock", "r": 0},
     {"pattern": "Salto", "v": "Salto Systems", "t": "Salto Electronic Hotel Door Lock", "r": 0},
@@ -210,8 +283,20 @@ CURATED_NAME_RULES = [
     {"pattern": "AZW", "v": "Shenzhen AZW Technology (Beelink / IoT)", "t": "AZW Smart IoT / Media Hub", "r": 0},
     {"pattern": "Beelink", "v": "Shenzhen AZW Technology (Beelink / IoT)", "t": "AZW Smart IoT / Media Hub", "r": 0},
     {"pattern": "PR BT", "v": "Zebra / Rongta Portable Printer", "t": "Portable Bluetooth Printer", "r": 0},
-    {"pattern": "TY", "v": "Tuya Smart Inc.", "t": "Tuya Smart IoT Module (Tineco / Appliance / Bug)", "r": 1}
+    {"pattern": "TY", "v": "Tuya Smart Inc.", "t": "Tuya Smart IoT Module", "r": 1},
+    {"pattern": "Hikvision", "v": "Hikvision", "t": "CCTV Surveillance Camera", "r": 2, "k": "camera"},
+    {"pattern": "Dahua", "v": "Dahua", "t": "CCTV Surveillance Camera", "r": 2, "k": "camera"},
+    {"pattern": "Reolink", "v": "Reolink", "t": "IP Camera System", "r": 2, "k": "camera"},
+    {"pattern": "EZVIZ", "v": "EZVIZ", "t": "Smart Security Camera", "r": 2, "k": "camera"},
+    {"pattern": "Amcrest", "v": "Amcrest", "t": "IP Camera System", "r": 2, "k": "camera"},
+    {"pattern": "Foscam", "v": "Foscam", "t": "IP Camera System", "r": 2, "k": "camera"},
+    {"pattern": "VStarcam", "v": "VStarcam", "t": "IP Camera System", "r": 2, "k": "camera"},
+    {"pattern": "Imou", "v": "Imou", "t": "Smart Security Camera", "r": 2, "k": "camera"},
 ]
+
+# Shorter patterns match too many names; each one here was reviewed.
+MIN_PATTERN_LENGTH = 3
+REVIEWED_SHORT_PATTERNS = {"TY"}
 
 # Spot checks run on every build: prefix -> substring of the expected name.
 SPOT_OUIS = {
@@ -225,10 +310,25 @@ SPOT_OUIS = {
 SPOT_COMPANIES = {"004C": "Apple", "067C": "Tile", "0075": "Samsung"}
 
 HEX = re.compile(r"[0-9A-F]+")
+KINDS = ("camera", "tracker")
 
 
 class BuildError(Exception):
     pass
+
+
+def _no_duplicates(pairs):
+    out = {}
+    for key, value in pairs:
+        if key in out:
+            raise BuildError(f"JSON key {key!r} is listed twice")
+        out[key] = value
+    return out
+
+
+def loads(text):
+    """json.loads that rejects duplicate keys; json keeps the last one, another parser may keep the first."""
+    return json.loads(text, object_pairs_hook=_no_duplicates)
 
 
 def warn(msg):
@@ -237,7 +337,7 @@ def warn(msg):
     print(prefix + msg)
 
 
-def fetch(url):
+def fetch(url, server_dates=None):
     last = None
     for attempt in range(1, 4):
         try:
@@ -245,6 +345,8 @@ def fetch(url):
             with urllib.request.urlopen(req, timeout=90) as resp:
                 if resp.status != 200:
                     raise BuildError(f"HTTP {resp.status}")
+                if server_dates is not None and resp.headers.get("Date"):
+                    server_dates.append(parsedate_to_datetime(resp.headers["Date"]))
                 return resp.read().decode("utf-8-sig")
         except Exception as e:  # retried, then re-raised as BuildError
             last = e
@@ -287,16 +389,16 @@ def _yaml_scalar(s):
 
 
 def parse_sig_yaml(text):
-    """Parse company_identifiers.yaml without a YAML dependency.
+    """Parse company_identifiers.yaml or member_uuids.yaml without a YAML dependency.
 
-    The file is a flat list of entries of the form
-        - value: 0x004C
+    The files are flat lists of entries of the form
+        - value: 0x004C        (or "- uuid: 0xFD5A")
           name: 'Apple, Inc.'
     """
     out = {}
     value = None
     for line in text.splitlines():
-        m = re.match(r"^\s*-\s*value:\s*0x([0-9A-Fa-f]{1,4})\s*$", line)
+        m = re.match(r"^\s*-\s*(?:value|uuid):\s*0x([0-9A-Fa-f]{1,4})\s*$", line)
         if m:
             value = m.group(1).upper().zfill(4)
             continue
@@ -325,8 +427,49 @@ def curate(table, registry, kind):
         if c["expect"].lower() not in name.lower():
             warn(f"curated {kind} {key} dropped: registry says {name!r}, curated entry expects {c['expect']!r}")
             continue
-        out[key] = {"v": name, "t": c["t"], "r": c["r"]}
+        out[key] = hint(name, c)
     return out
+
+
+def hint(name, c):
+    # "v" must stay the first key: released apps look for it right after the ID.
+    e = {"v": name, "t": c["t"], "r": c["r"]}
+    if "k" in c:
+        e["k"] = c["k"]
+    return e
+
+
+def add_makers(light_ouis, mal):
+    """Add every MA-L prefix of CAMERA_MAKERS and MIXED_MAKERS that light_ouis does not have yet."""
+    makers = [(words, {"t": t, "r": 2, "k": "camera"}) for words, t in CAMERA_MAKERS]
+    makers += [(words, {"t": t, "r": 1}) for words, t in MIXED_MAKERS]
+    for words, c in makers:
+        pattern = re.compile(r"(?<![^\W_])" + re.escape(words) + r"(?![^\W_])", re.I)
+        found = {k: n for k, n in sorted(mal.items()) if pattern.search(n)}
+        if not found:
+            warn(f"maker {words!r} not found in the IEEE registry")
+        for key, name in found.items():
+            light_ouis.setdefault(key, hint(name, c))
+    return light_ouis
+
+
+def keep_renamed(table, old, registry, aliases):
+    """Keep a published entry whose company only got a new registered name.
+
+    The new name must be a reviewed alias, or differ from the published name in
+    spelling only. Anything else is left out, and compare() stops the build.
+    """
+    for key, e in old.items():
+        name = registry.get(key)
+        if key in table or name is None:
+            continue
+        # An unchanged name that no longer matches means the tables above were edited.
+        known = aliases.get(key, []) + ([e["v"]] if name != e["v"] else [])
+        if any(_same_name(name, k) for k in known):
+            print(f"  kept {key}: {e['v']!r} is now {name!r}")
+            table[key] = hint(name, e)
+    return table
+
 
 # ---------------------------------------------------------------------------
 # Ports of the ThreatScan parsers (DimaKarma/threat-scan src/Program.cs:
@@ -414,8 +557,8 @@ def validate(light_text, full_text):
             errors.append(msg)
 
     try:
-        light = json.loads(light_text)
-        full = json.loads(full_text)
+        light = loads(light_text)
+        full = loads(full_text)
     except ValueError as e:
         raise BuildError(f"generated JSON does not parse: {e}")
 
@@ -434,9 +577,9 @@ def validate(light_text, full_text):
         check(not ents, f"{label}: undecoded HTML entities in {ents[:5]}")
 
     for k, want in SPOT_OUIS.items():
-        check(want.lower() in ouis.get(k, "").lower(), f"spot check OUI {k}: expected {want!r}, got {ouis.get(k)!r}")
+        check(want.lower() in ouis.get(k, "").lower(), f"spot check OUI {k}: expected {want!r}, got {ouis.get(k)!r}; if that is right, edit SPOT_OUIS in scripts/compile_registries.py")
     for k, want in SPOT_COMPANIES.items():
-        check(want.lower() in companies.get(k, "").lower(), f"spot check company 0x{k}: expected {want!r}, got {companies.get(k)!r}")
+        check(want.lower() in companies.get(k, "").lower(), f"spot check company 0x{k}: expected {want!r}, got {companies.get(k)!r}; if that is right, edit SPOT_COMPANIES in scripts/compile_registries.py")
 
     l_ouis = light.get("ouis", {})
     l_comp = light.get("companies", {})
@@ -448,6 +591,28 @@ def validate(light_text, full_text):
     for k, e in l_comp.items():
         check(companies.get(k) == e.get("v"), f"light company {k}: name {e.get('v')!r} differs from SIG {companies.get(k)!r}")
         check(e.get("r") in (0, 1, 2), f"light company {k}: bad risk {e.get('r')!r}")
+
+    l_uuid = light.get("service_uuids", {})
+    for k in sorted(FORBIDDEN_SERVICE_UUIDS & {u.upper() for u in l_uuid}):
+        check(False, f"service UUID {k} must be decoded by the apps, not listed")
+    for table, n in (("ouis", 6), ("companies", 4), ("service_uuids", 4)):
+        for k, e in light.get(table, {}).items():
+            where = f"light {table} {k}"
+            check(len(k) == n and HEX.fullmatch(k), f"{where}: malformed key")
+            check(next(iter(e), None) == "v", f'{where}: "v" must be the first key')
+            check(set(e) <= {"v", "t", "r", "k"} and e.get("v") and e.get("t"), f"{where}: bad fields {sorted(e)}")
+            check(e.get("r") in (0, 1, 2), f"{where}: bad risk {e.get('r')!r}")
+            check("k" not in e or e["k"] in KINDS, f"{where}: bad kind {e.get('k')!r}")
+    seen = set()
+    for e in light.get("name_rules", []):
+        p = e.get("pattern", "")
+        check(p and p[0].isalnum() and p[-1].isalnum(), f"name rule {p!r}: must start and end with a letter or digit")
+        check(len(p) >= MIN_PATTERN_LENGTH or p in REVIEWED_SHORT_PATTERNS,
+              f"name rule {p!r}: shorter than {MIN_PATTERN_LENGTH} characters and not in REVIEWED_SHORT_PATTERNS")
+        check(p.lower() not in seen, f"name rule {p!r}: listed twice")
+        seen.add(p.lower())
+        check(e.get("v") and e.get("t") and e.get("r") in (0, 1, 2), f"name rule {p!r}: bad fields")
+        check("k" not in e or e["k"] in KINDS, f"name rule {p!r}: bad kind {e.get('k')!r}")
 
     for label, text in (("light", light_text), ("full", full_text)):
         check("\\u" not in text, f"{label}: contains \\u escapes")
@@ -468,6 +633,144 @@ def validate(light_text, full_text):
           f"companies={len(companies)} light_ouis={len(l_ouis)} light_companies={len(l_comp)}")
 
 
+# ---------------------------------------------------------------------------
+# Comparison with the last published files. The apps download these files from
+# the default branch, so a build that lost data must not replace a good one.
+# ---------------------------------------------------------------------------
+def published_text(ref, path):
+    """Content of a published file at a git commit."""
+    rel = os.path.relpath(path, ROOT).replace(os.sep, "/")
+    r = subprocess.run(["git", "-C", ROOT, "show", f"{ref}:{rel}"], capture_output=True)
+    if r.returncode != 0:
+        raise BuildError(f"cannot read the last published {rel} at {ref}: {r.stderr.decode(errors='replace').strip()}")
+    return r.stdout.decode("utf-8")
+
+
+def load_reviewed(path=REVIEWED_REMOVALS):
+    """{table: {key: {"base": version, "reason": text}}}"""
+    with open(path, encoding="utf-8") as f:
+        data = loads(f.read())
+    for table, entries in data.items():
+        for key, e in entries.items():
+            if not isinstance(e, dict) or set(e) != {"base", "reason"} or not str(e["reason"]).strip():
+                raise BuildError(f"reviewed removal {table} {key!r} needs a \"base\" version and a \"reason\"")
+            parse_version(e["base"])
+    return data
+
+
+def load_aliases(path=REVIEWED_ALIASES):
+    """{table: {key: [registered name, ...]}}"""
+    with open(path, encoding="utf-8") as f:
+        data = loads(f.read())
+    for table, entries in data.items():
+        for key, names in entries.items():
+            if not isinstance(names, list) or not names or not all(isinstance(n, str) and n.strip() for n in names):
+                raise BuildError(f"reviewed alias {table} {key!r} must be a list of registered names")
+    return data
+
+
+def _by_pattern(light):
+    return {e["pattern"].lower(): e for e in light.get("name_rules", [])}
+
+
+def _same_name(a, b):
+    return re.sub(r"\W", "", a).casefold() == re.sub(r"\W", "", b).casefold()
+
+
+def compare(old_light, old_full, new_light, new_full, reviewed):
+    """Raise BuildError if the new files lose data that the published ones have."""
+    errors = []
+    for table in ("ouis_m", "ouis_s", "ouis", "companies"):
+        old, new = old_full.get(table, {}), new_full.get(table, {})
+        if not old:
+            continue
+        removed = [k for k in old if k not in new]
+        share = len(removed) / len(old)
+        if share > MAX_REMOVED_SHARE:
+            errors.append(f"{table}: {len(removed)} of {len(old)} published rows are gone ({share:.1%}, "
+                          f"limit {MAX_REMOVED_SHARE:.0%}), e.g. {removed[:5]}")
+        renamed = [k for k in old if k in new and not _same_name(old[k], new[k])]
+        share = len(renamed) / len(old)
+        if share > MAX_RENAMED_SHARE:
+            errors.append(f"{table}: {len(renamed)} of {len(old)} makers were renamed ({share:.1%}, "
+                          f"limit {MAX_RENAMED_SHARE:.0%}), e.g. {renamed[:5]}")
+        elif share > WARN_RENAMED_SHARE:
+            warn(f"{table}: {len(renamed)} of {len(old)} makers were renamed, e.g. "
+                 + "; ".join(f"{k}: {old[k]!r} -> {new[k]!r}" for k in renamed[:3]))
+
+    tables = [(t, old_light.get(t, {}), new_light.get(t, {})) for t in ("ouis", "companies", "service_uuids")]
+    tables.append(("name_rules", _by_pattern(old_light), _by_pattern(new_light)))
+    base = old_light.get("version")
+    for table, old, new in tables:
+        # A review covers one step: from the published version it names to the next one.
+        allowed = {k.lower() for k, e in reviewed.get(table, {}).items() if e["base"] == base}
+        for key, e in old.items():
+            if key.lower() in allowed:
+                continue
+            what = f"curated {table} {key} ({e.get('v')}, risk {e.get('r')})"
+            name = e.get("pattern", key)
+            fix = (f"If this is right, add {json.dumps(name)}: {{\"base\": \"{base}\", \"reason\": \"...\"}} "
+                   f"under \"{table}\" in scripts/reviewed_removals.json")
+            if key not in new:
+                now = new_full.get(table, {}).get(key)
+                if now and now != e.get("v"):
+                    errors.append(f"{what} is gone: the registry now says {now!r}. If it is the same company, add "
+                                  f"{json.dumps(key)}: [{json.dumps(now, ensure_ascii=False)}] under \"{table}\" in "
+                                  f"scripts/reviewed_aliases.json. {fix}")
+                else:
+                    errors.append(f"{what} is gone. {fix}")
+            elif new[key].get("r", 0) < e.get("r", 0):
+                errors.append(f"{what} drops to risk {new[key].get('r')}. {fix}")
+            elif e.get("k") and new[key].get("k") != e["k"]:
+                errors.append(f"{what} is no longer marked {e['k']}. {fix}")
+            else:
+                if new[key].get("r", 0) > e.get("r", 0):
+                    warn(f"{what} rises to risk {new[key].get('r')}")
+                if new[key].get("t") != e.get("t"):
+                    warn(f"{what}: type {e.get('t')!r} is now {new[key].get('t')!r}")
+    if errors:
+        more = f"\n  - ... and {len(errors) - 20} more" if len(errors) > 20 else ""
+        raise BuildError("comparison with the published files failed:\n  - " + "\n  - ".join(errors[:20]) + more)
+    print("[OK] nothing important lost compared with the published files")
+
+
+def parse_version(version):
+    try:
+        day = datetime.strptime(version, "%Y.%m.%d").replace(tzinfo=timezone.utc)
+    except (TypeError, ValueError):
+        day = None
+    # strptime also takes "2027.1.5", which would sort wrongly.
+    if day is None or day.strftime("%Y.%m.%d") != version:
+        raise BuildError(f"version {version!r} is not a date like 2027.01.31")
+    return day
+
+
+def check_versions(light, full, old_light, old_full, now):
+    """Versions of finished files: a real date, the same in both, not older than published, not in the future."""
+    version = light.get("version")
+    day = parse_version(version)
+    if full.get("version") != version:
+        raise BuildError(f"the light file has version {version}, the full registry {full.get('version')}")
+    for old in (old_light, old_full):
+        if version < old.get("version", ""):
+            raise BuildError(f"version {version} is older than the published {old['version']}")
+    if day > now + MAX_VERSION_DRIFT:
+        raise BuildError(f"version {version} is in the future")
+
+
+def check_fresh_version(version, old_version, server_dates):
+    """The version of a new build must be a date near the source servers' clock, and not go back."""
+    day = parse_version(version)
+    if not server_dates:
+        raise BuildError("no source sent its date, so the version cannot be checked")
+    for d in server_dates:
+        if not day - MAX_VERSION_DRIFT <= d < day + timedelta(days=1) + MAX_VERSION_DRIFT:
+            raise BuildError(f"version {version} is not near the date of the data source ({d:%Y-%m-%d %H:%M} UTC)")
+    # Apps keep the copy with the higher version, so a lower one would never be used.
+    if version < old_version:
+        raise BuildError(f"version {version} is older than the published {old_version}")
+
+
 def dumps(obj):
     return json.dumps(obj, ensure_ascii=False, separators=SEPARATORS)
 
@@ -479,27 +782,38 @@ def write_atomic(path, text):
     os.replace(tmp, path)
 
 
-def build():
+def build(base):
     now = datetime.now(timezone.utc)
     version = now.strftime("%Y.%m.%d")
     generated_at = now.strftime("%Y-%m-%dT%H:%M:%SZ")
 
+    old_light = loads(published_text(base, LIGHT_OUTPUT))
+    old_full = loads(published_text(base, FULL_OUTPUT))
+    aliases = load_aliases()
+    dates = []
+
     print("Downloading sources...")
-    mal = parse_ieee_csv(fetch(IEEE_MAL_URL), "MA-L", 6)
+    mal = parse_ieee_csv(fetch(IEEE_MAL_URL, dates), "MA-L", 6)
     require("IEEE MA-L", mal, MIN_MAL)
-    mam = parse_ieee_csv(fetch(IEEE_MAM_URL), "MA-M", 7)
+    mam = parse_ieee_csv(fetch(IEEE_MAM_URL, dates), "MA-M", 7)
     require("IEEE MA-M", mam, MIN_MAM)
-    mas = parse_ieee_csv(fetch(IEEE_MAS_URL), "MA-S", 9)
+    mas = parse_ieee_csv(fetch(IEEE_MAS_URL, dates), "MA-S", 9)
     require("IEEE MA-S", mas, MIN_MAS)
-    sig = parse_sig_yaml(fetch(BT_YAML_URL))
+    sig = parse_sig_yaml(fetch(BT_YAML_URL, dates))
     require("Bluetooth SIG companies", sig, MIN_SIG)
+    member = parse_sig_yaml(fetch(BT_MEMBER_UUID_URL, dates))
+    require("Bluetooth SIG member UUIDs", member, MIN_MEMBER_UUIDS)
+    check_fresh_version(version, old_full.get("version", ""), dates)
+
+    def curated(table, entries, registry):
+        return keep_renamed(entries, old_light.get(table, {}), registry, aliases.get(table, {}))
 
     light_db = {
         "version": version,
         "generated_at": generated_at,
-        "ouis": curate(CURATED_OUIS, mal, "OUI"),
-        "companies": curate(CURATED_COMPANIES, sig, "company"),
-        "service_uuids": CURATED_SERVICE_UUIDS,
+        "ouis": curated("ouis", add_makers(curate(CURATED_OUIS, mal, "OUI"), mal), mal),
+        "companies": curated("companies", curate(CURATED_COMPANIES, sig, "company"), sig),
+        "service_uuids": curated("service_uuids", curate(CURATED_SERVICE_UUIDS, member, "service UUID"), member),
         "name_rules": CURATED_NAME_RULES,
     }
 
@@ -520,6 +834,7 @@ def build():
     light_text = dumps(light_db)
     full_text = dumps(full_db)
     validate(light_text, full_text)
+    compare(old_light, old_full, light_db, full_db, load_reviewed())
 
     os.makedirs(OUTPUT_DIR, exist_ok=True)
     write_atomic(LIGHT_OUTPUT, light_text)
@@ -528,20 +843,26 @@ def build():
         print(f"[OK] wrote {os.path.relpath(p, ROOT)} ({os.path.getsize(p) / 1024:.1f} KB)")
 
 
-def check_existing():
+def check_existing(base):
     with open(LIGHT_OUTPUT, encoding="utf-8") as f:
         light_text = f.read()
     with open(FULL_OUTPUT, encoding="utf-8") as f:
         full_text = f.read()
     validate(light_text, full_text)
+    light, full = loads(light_text), loads(full_text)
+    old_light, old_full = loads(published_text(base, LIGHT_OUTPUT)), loads(published_text(base, FULL_OUTPUT))
+    check_versions(light, full, old_light, old_full, datetime.now(timezone.utc))
+    load_aliases()
+    compare(old_light, old_full, light, full, load_reviewed())
 
 
 def main(argv):
+    ap = argparse.ArgumentParser(description="Build or check the ThreatScan signature files.")
+    ap.add_argument("--check", action="store_true", help="check the files in signatures/ instead of building")
+    ap.add_argument("--base", default="HEAD", help="git commit with the last published files (default HEAD)")
+    args = ap.parse_args(argv)
     try:
-        if "--check" in argv:
-            check_existing()
-        else:
-            build()
+        (check_existing if args.check else build)(args.base)
     except BuildError as e:
         print(f"ERROR: {e}", file=sys.stderr)
         return 1

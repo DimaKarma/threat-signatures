@@ -1,0 +1,3 @@
+* text=auto eol=lf
+# Published byte for byte: no line-end conversion.
+signatures/*.json -text
