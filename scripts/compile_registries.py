@@ -124,7 +124,7 @@ CURATED_OUIS = {
     "A09208": {"expect": "Tuya", "t": "Tuya Smart IoT Module", "r": 1},
 
     # Espressif ESP32 / ESP8266 (DIY cameras and bugs, also many appliances)
-    "3C71BF": {"expect": "Espressif", "t": "ESP32/ESP8266 IoT (Possible DIY Bug/Cam)", "r": 1},
+    "3C71BF": {"expect": "Espressif", "t": "ESP32/ESP8266 IoT Module (can be a DIY camera)", "r": 1},
     "A4CF12": {"expect": "Espressif", "t": "ESP32/ESP8266 IoT Chipset", "r": 1},
     "246F28": {"expect": "Espressif", "t": "ESP32/ESP8266 IoT Chipset", "r": 1},
     "70039F": {"expect": "Espressif", "t": "ESP32/ESP8266 IoT Chipset", "r": 1},
@@ -276,7 +276,7 @@ CURATED_NAME_RULES = [
     {"pattern": "AZW", "v": "Shenzhen AZW Technology (Beelink / IoT)", "t": "AZW Smart IoT / Media Hub", "r": 0},
     {"pattern": "Beelink", "v": "Shenzhen AZW Technology (Beelink / IoT)", "t": "AZW Smart IoT / Media Hub", "r": 0},
     {"pattern": "PR BT", "v": "Zebra / Rongta Portable Printer", "t": "Portable Bluetooth Printer", "r": 0},
-    {"pattern": "TY", "v": "Tuya Smart Inc.", "t": "Tuya Smart IoT Module (Tineco / Appliance / Bug)", "r": 1},
+    {"pattern": "TY", "v": "Tuya Smart Inc.", "t": "Tuya Smart IoT Module", "r": 1},
     {"pattern": "Hikvision", "v": "Hikvision", "t": "CCTV Surveillance Camera", "r": 2, "k": "camera"},
     {"pattern": "Dahua", "v": "Dahua", "t": "CCTV Surveillance Camera", "r": 2, "k": "camera"},
     {"pattern": "Reolink", "v": "Reolink", "t": "IP Camera System", "r": 2, "k": "camera"},

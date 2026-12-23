@@ -31,10 +31,9 @@ harmless devices.
 
 Fields:
 - `v`: vendor name. For `ouis`, `companies` and `service_uuids` it comes from
-  the IEEE / Bluetooth SIG registry at build time. A few company names are
-  shortened on purpose where the company makes many kinds of device (for
-  example `0x0075` is "Samsung Device", not a SmartTag).
-- `t`: device category / role (curated hint).
+  the IEEE / Bluetooth SIG registry at build time, never typed by hand.
+- `t`: device category / role (curated hint). Where a company makes many kinds
+  of device it says only that: `0x0075` is "Samsung Device", not a SmartTag.
 - `r`: risk level (2 = high, 1 = worth checking, 0 = likely harmless).
 - `k`: `camera` or `tracker`. Left out when the maker alone does not say which
   kind of device it is.
